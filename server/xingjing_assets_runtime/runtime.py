@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from server.xingjing_assets.contracts import FrozenScriptSnapshotRef
 from server.xingjing_assets_http import create_asset_router, create_unavailable_asset_router
 from server.xingjing_assets_persistence import AssetScope, SqlAlchemyAssetRepository
+from server.xingjing_assets_persistence.production import AssetProductionOrders, project_style
 from server.xingjing_content.recognition import is_reading_script
 from server.xingjing_content_persistence.repository import ScriptRow, ScriptVersionRow
 from server.xingjing_generation import GenerationRequest, GenerationTask
@@ -36,6 +37,7 @@ TrustedContextResolver = Callable[[Request], Awaitable[TrustedWorkspaceContext]]
 GenerationSubmitter = Callable[..., Awaitable[GenerationTask]]
 GenerationAssetResolver = Callable[..., Awaitable[tuple[GeneratedAsset, str]]]
 GenerationTaskResolver = Callable[..., Awaitable[GenerationTask]]
+ImageProgressReader = Callable[[TrustedWorkspaceContext, str, list[str]], Awaitable[dict[str, dict]]]
 
 
 class LocalAssetEvidenceStorage:
@@ -111,6 +113,7 @@ class AssetRuntime:
         generation_submitter: GenerationSubmitter | None = None,
         generation_asset_resolver: GenerationAssetResolver | None = None,
         generation_task_resolver: GenerationTaskResolver | None = None,
+        image_progress: ImageProgressReader | None = None,
         evidence_storage: LocalAssetEvidenceStorage | None = None,
         unavailable_code: str | None = None,
         close: Callable[[], None] | None = None,
@@ -118,6 +121,9 @@ class AssetRuntime:
         self.repository = repository
         self.storyboards = storyboards
         self.session_factory = session_factory
+        self.orders = AssetProductionOrders(session_factory) if session_factory else None
+        self._workers: list[asyncio.Task[None]] = []
+        self._image_progress = image_progress
         self.context_resolver = context_resolver
         self._generation_submitter = generation_submitter
         self._generation_asset_resolver = generation_asset_resolver
@@ -140,7 +146,7 @@ class AssetRuntime:
         if self.unavailable_code or self.context_resolver is None or self.session_factory is None:
             raise AssetRuntimeConfigurationError(self.unavailable_code or "ASSET_RUNTIME_UNAVAILABLE")
         context = await self.context_resolver(request)
-        if not await asyncio.to_thread(self._project_exists, context, project_id):
+        if not await asyncio.to_thread(self.project_exists, context, project_id):
             raise LookupError("PROJECT_NOT_FOUND")
         return context
 
@@ -231,7 +237,7 @@ class AssetRuntime:
     def verify_rights_evidence(self, context: TrustedWorkspaceContext, project_id: str, key: str, sha256: str) -> bool:
         return self._evidence_storage is not None and self._evidence_storage.verify(context, project_id, key, sha256)
 
-    def _project_exists(self, context: TrustedWorkspaceContext, project_id: str) -> bool:
+    def project_exists(self, context: TrustedWorkspaceContext, project_id: str) -> bool:
         assert self.session_factory is not None
         try:
             with self.session_factory() as session:
@@ -382,6 +388,37 @@ class AssetRuntime:
             return source
         return ""
 
+    def style_details(
+        self,
+        context: TrustedWorkspaceContext,
+        project: str,
+        change: tuple[str, str] | None = None,
+        design: dict[str, str] | None = None,
+    ) -> tuple[str, dict[str, str] | None]:
+        if not self.session_factory:
+            raise AssetRuntimeConfigurationError("ASSET_RUNTIME_UNAVAILABLE")
+        return project_style(self.session_factory, context, project, change=change, design=design)
+
+    def style(self, context: TrustedWorkspaceContext, project: str) -> str:
+        return self.style_details(context, project)[0]
+
+    async def image_progress(self, context: TrustedWorkspaceContext, project: str, ids: list[str]) -> dict[str, dict]:
+        if self._image_progress is None:
+            raise AssetRuntimeConfigurationError("ASSET_GENERATION_OUTPUT_UNAVAILABLE")
+        return await self._image_progress(context, project, ids)
+
+    def start_production(self) -> None:
+        if self.available and self.orders and not self._workers:
+            from server.xingjing_assets_http.production import process_orders
+
+            self._workers = [asyncio.create_task(process_orders(self)) for _ in range(2)]
+
+    async def stop_production(self) -> None:
+        for worker in self._workers:
+            worker.cancel()
+        await asyncio.gather(*self._workers, return_exceptions=True)
+        self._workers.clear()
+
     def close(self) -> None:
         if self._close is not None:
             self._close()
@@ -396,6 +433,7 @@ def create_production_asset_runtime(
     generation_asset_resolver: GenerationAssetResolver | None = None,
     generation_task_resolver: GenerationTaskResolver | None = None,
     evidence_storage_root: str | None = None,
+    image_progress: ImageProgressReader | None = None,
 ) -> AssetRuntime:
     url = (database_url or os.environ.get("XINGJING_ASSET_DATABASE_URL", "")).strip()
     if not url:
@@ -436,5 +474,6 @@ def create_production_asset_runtime(
         generation_asset_resolver=generation_asset_resolver,
         generation_task_resolver=generation_task_resolver,
         evidence_storage=storage,
+        image_progress=image_progress,
         close=engine.dispose,
     )

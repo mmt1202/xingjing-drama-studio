@@ -13,7 +13,7 @@ import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
@@ -204,6 +204,83 @@ def create_asset_router(runtime: AssetRuntime) -> APIRouter:
     async def list_assets(request: Request, project_id: str) -> JSONResponse:
         context = await _context(runtime, request, project_id, "asset.view")
         return _asset_page(context, runtime, request.query_params, project_id)
+
+    @router.get("/projects/{project_id}/assets/production/style")
+    async def read_style(request: Request, project_id: str) -> JSONResponse:
+        context = await _context(runtime, request, project_id, "asset.view")
+        style, design = runtime.style_details(context, project_id)
+        return _success(
+            context, {"style": style, "design": design, "canGenerate": "generation.manage" in context.permissions}
+        )
+
+    @router.put("/projects/{project_id}/assets/production/style")
+    async def save_style(request: Request, project_id: str) -> JSONResponse:
+        context = await _context(runtime, request, project_id, "asset.manage")
+        body = await _body(request)
+        style, previous = body.get("style"), body.get("previous")
+        if not isinstance(style, str) or not isinstance(previous, str) or len(style) > 1000:
+            raise AssetHttpError("INVALID_ASSET_CONTENT")
+        design = body.get("design")
+        if design is not None and (
+            not isinstance(design, dict)
+            or set(design) != {"world", "look", "notes"}
+            or any(not isinstance(value, str) for value in design.values())
+            or len(design["world"]) > 32
+            or len(design["look"]) > 32
+            or len(design["notes"]) > 1000
+        ):
+            raise AssetHttpError("INVALID_ASSET_CONTENT")
+        style, saved = runtime.style_details(context, project_id, (previous, style.strip()), design)
+        return _success(
+            context, {"style": style, "design": saved, "canGenerate": "generation.manage" in context.permissions}
+        )
+
+    @router.post("/projects/{project_id}/assets/production/status")
+    async def production_status(request: Request, project_id: str) -> JSONResponse:
+        context = await _context(runtime, request, project_id, "asset.view")
+        body = await _body(request)
+        ids = list(dict.fromkeys(_text_list(body.get("ids"), "ASSET_IDS_REQUIRED")))
+        if len(ids) > 200 or runtime.orders is None:
+            raise AssetHttpError("INVALID_PAGE_SIZE")
+        images = await runtime.image_progress(context, project_id, ids)
+        for stages in images.values():
+            for stage in stages.values():
+                stage.pop("styleHash", None)
+                if "generation.view" not in context.permissions:
+                    stage["hasOutput"] = bool(stage.pop("outputId", None))
+                    stage.pop("taskId", None)
+        orders = runtime.orders.latest(context, project_id, ids)
+        return _success(
+            context, {asset_id: {**images.get(asset_id, {}), "order": orders.get(asset_id)} for asset_id in ids}
+        )
+
+    @router.post("/projects/{project_id}/assets/production/orders")
+    async def enqueue_production(request: Request, project_id: str) -> JSONResponse:
+        context = await _context(runtime, request, project_id, "asset.manage")
+        body = await _body(request)
+        run_id = str(UUID(_text(body, "runId")))
+        steps = list(_text_list(body.get("steps"), "ASSET_STEPS_REQUIRED"))
+        if steps != [step for step in ("profile", "reference", "turnaround") if step in steps]:
+            raise AssetHttpError("INVALID_ASSET_STEPS")
+        sources = _mapping(body.get("sources"), "ASSET_IDS_REQUIRED")
+        if not 1 <= len(sources) <= 200 or any(
+            not k or len(k) > 128 or not isinstance(v, str) or not v or len(v) > 128 for k, v in sources.items()
+        ):
+            raise AssetHttpError("INVALID_ASSET_SELECTION")
+        if {"reference", "turnaround"}.intersection(steps) and "generation.manage" not in context.permissions:
+            raise AssetHttpError("PERMISSION_DENIED", 403, {"permission": "generation.manage"})
+        style = body.get("style")
+        if not isinstance(style, str) or len(style) > 1000:
+            raise AssetHttpError("INVALID_ASSET_CONTENT")
+        redraw = body.get("redraw", False)
+        if not isinstance(redraw, bool):
+            raise AssetHttpError("INVALID_ASSET_CONTENT")
+        if runtime.orders is None:
+            raise AssetHttpError("ASSET_RUNTIME_UNAVAILABLE", 503)
+        result = runtime.orders.enqueue(
+            context, project_id, run_id, cast(dict[str, str], sources), steps, style, get_locale(request), redraw
+        )
+        return _success(context, result)
 
     @router.get("/projects/{project_id}/assets/sources/frozen-scripts")
     async def frozen_scripts(request: Request, project_id: str) -> JSONResponse:
@@ -527,30 +604,8 @@ def create_asset_router(runtime: AssetRuntime) -> APIRouter:
             current = service.get(context.workspace_id, asset_id)
             if current.owner_project_id != project_id:
                 raise AssetHttpError("ASSET_NOT_FOUND", 404)
-            generated = await runtime.resolve_generated_asset(
-                context,
-                project_id,
-                _text(payload, "generatedAssetId"),
-                asset_id,
-            )
-            content = dict(current.current_version.content)
-            content.update(
-                {
-                    "generatedAssetId": generated.asset_id,
-                    "generationTaskId": generated.task_id,
-                    "generatedObjectKey": generated.object_key,
-                    "generatedMediaType": generated.media_type,
-                    "generatedContentSha256": generated.content_sha256,
-                    "generatedSizeBytes": generated.size_bytes,
-                    "generationMetadata": dict(generated.metadata),
-                }
-            )
-            changed = service.revise(
-                workspace_id=context.workspace_id,
-                asset_id=asset_id,
-                expected_revision=_if_match(request),
-                content=content,
-                change_note="asset.generation_output_adopted",
+            changed = await adopt_image(
+                runtime, context, project_id, service, current, _text(payload, "generatedAssetId"), _if_match(request)
             )
             return _success(context, {"asset": _asset_item(runtime, context, project_id, changed)})
         if action == "generateReferenceImage":
@@ -563,23 +618,8 @@ def create_asset_router(runtime: AssetRuntime) -> APIRouter:
                 raise AssetHttpError("ASSET_VERSION_CONFLICT", 409)
             if _text(payload, "sourceVersionId") != current.current_version_id:
                 raise AssetHttpError("ASSET_VERSION_CONFLICT", 409)
-            task = await runtime.submit_generation(
-                context,
-                project_id,
-                GenerationRequest(
-                    workspace_id=context.workspace_id,
-                    project_id=project_id,
-                    media_type=MediaType.IMAGE,
-                    capability="image_generation",
-                    prompt=reference_image_prompt(current),
-                    parameters={
-                        "asset_id": current.asset_id,
-                        "source_version_id": current.current_version_id,
-                        "source_content_sha256": current.current_version.content_sha256,
-                        "asset_operation": "reference_image",
-                    },
-                ),
-                idempotency_key=key,
+            task = await submit_reference(
+                runtime, context, project_id, current, runtime.style(context, project_id), key
             )
             return _success(context, {"task": _generation_task_receipt(task, context)})
         if action in {"generateTurnaround", "generateExpressions"}:
@@ -880,6 +920,68 @@ def _rights_status(asset: Asset) -> str:
     return "blocked" if status is RightsStatus.REJECTED else status.value
 
 
+async def adopt_image(
+    runtime: AssetRuntime,
+    context: TrustedWorkspaceContext,
+    project_id: str,
+    service: AssetService,
+    current: Asset,
+    output_id: str,
+    expected: int,
+) -> Asset:
+    generated = await runtime.resolve_generated_asset(
+        context,
+        project_id,
+        output_id,
+        current.asset_id,
+    )
+    content = dict(current.current_version.content)
+    content.update(
+        {
+            "generatedAssetId": generated.asset_id,
+            "generationTaskId": generated.task_id,
+            "generatedObjectKey": generated.object_key,
+            "generatedMediaType": generated.media_type,
+            "generatedContentSha256": generated.content_sha256,
+            "generatedSizeBytes": generated.size_bytes,
+            "generationMetadata": dict(generated.metadata),
+        }
+    )
+    return service.revise(
+        workspace_id=context.workspace_id,
+        asset_id=current.asset_id,
+        expected_revision=expected,
+        content=content,
+        change_note="asset.generation_output_adopted",
+    )
+
+
+async def submit_reference(
+    runtime: AssetRuntime, context: TrustedWorkspaceContext, project_id: str, current: Asset, style: str, key: str
+) -> GenerationTask:
+    source = runtime.asset_source_text(context, project_id, current.frozen_snapshot)
+    excerpt = script_excerpt(source, current)[:1500] if source else ""
+    return await runtime.submit_generation(
+        context,
+        project_id,
+        GenerationRequest(
+            workspace_id=context.workspace_id,
+            project_id=project_id,
+            media_type=MediaType.IMAGE,
+            capability="image_generation",
+            prompt=reference_image_prompt(current, style, excerpt),
+            parameters={
+                "asset_id": current.asset_id,
+                "source_version_id": current.current_version_id,
+                "source_content_sha256": current.current_version.content_sha256,
+                "asset_operation": "reference_image",
+                **({"art_direction_hash": hashlib.sha256(style.encode()).hexdigest()} if style else {}),
+            },
+        ),
+        idempotency_key=key,
+    )
+
+
 async def _submit_character_derivative(
     runtime: AssetRuntime,
     context: TrustedWorkspaceContext,
@@ -889,6 +991,7 @@ async def _submit_character_derivative(
     action: str,
     payload: Mapping[str, object],
     idempotency_key: str,
+    style: str | None = None,
 ) -> GenerationTask:
     if asset.kind is not AssetKind.CHARACTER:
         raise AssetHttpError("CHARACTER_ASSET_REQUIRED", 400)
@@ -903,7 +1006,8 @@ async def _submit_character_derivative(
         direction = payload.get("direction", "")
         if not isinstance(direction, str) or len(direction) > 1000:
             raise AssetHttpError("INVALID_ASSET_CONTENT")
-        prompt = turnaround_prompt(asset, items, direction.strip())
+        style = runtime.style(context, project_id) if style is None else style
+        prompt = turnaround_prompt(asset, items, direction.strip(), style)
     request = GenerationRequest(
         workspace_id=context.workspace_id,
         project_id=project_id,
@@ -914,6 +1018,7 @@ async def _submit_character_derivative(
             "asset_id": asset.asset_id,
             "source_version_id": source_version_id,
             "items": list(items),
+            **({"art_direction_hash": hashlib.sha256(style.encode()).hexdigest()} if style else {}),
             **({"aspect_ratio": "3:2", "direction": direction.strip()} if action == "generateTurnaround" else {}),
         },
         input_asset_ids=(asset.asset_id,),
@@ -956,7 +1061,10 @@ async def _draft_profile(
     locale: str,
     *,
     turnaround: bool = False,
+    style: str | None = None,
 ) -> dict[str, object]:
+    if style is None:
+        style = runtime.style(context, asset.owner_project_id)
     schema = TurnaroundPlan if turnaround else PROFILE_TYPES[asset.kind]
     views: tuple[str, ...] | None = None
     if turnaround:
@@ -986,6 +1094,7 @@ async def _draft_profile(
             "version": asset.revision,
             "actor": context.actor_id,
             "scriptAccess": "script.view" in context.permissions,
+            "style": style,
             "fields": current,
             "direction": direction,
             "locale": locale,
@@ -1007,10 +1116,9 @@ async def _draft_profile(
     try:
         source = runtime.asset_source_text(context, asset.owner_project_id, asset.frozen_snapshot)
         excerpt = script_excerpt(source, asset)
-        if views is None:
-            suggestions = await generate_profile(asset, current, direction, excerpt, locale)
-        else:
-            suggestions = await generate_profile(asset, current, direction, excerpt, locale, selected_views=views)
+        suggestions = await generate_profile(
+            asset, current, direction, excerpt, locale, selected_views=views, style=style
+        )
         result: dict[str, object] = {"fields": suggestions, "usedScript": bool(excerpt), "assetVersion": asset.revision}
     except Exception as error:
         repository.fail_operation(

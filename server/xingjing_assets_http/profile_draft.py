@@ -81,19 +81,32 @@ def creative_details(asset: Asset) -> dict[str, object]:
     }
 
 
-def reference_image_prompt(asset: Asset) -> str:
-    return f"Create a production reference image for {asset.kind.value} {asset.name}. " + json.dumps(
-        creative_details(asset), ensure_ascii=False
+def project_direction(style: str) -> str:
+    return (
+        "Respect the species, era, available technology and materials established by the source. "
+        "Keep nonhuman characters nonhuman unless the script specifies otherwise."
+        + (f" Project art direction: {style}" if style else "")
     )
 
 
-def turnaround_prompt(asset: Asset, views: tuple[str, ...], direction: str) -> str:
+def reference_image_prompt(asset: Asset, style: str = "", excerpt: str = "") -> str:
+    return (
+        f"Create a production reference image for {asset.kind.value} {asset.name}. "
+        + json.dumps(creative_details(asset), ensure_ascii=False)
+        + "\n"
+        + project_direction(style)
+        + (f"\nSource material for this asset: {excerpt}" if excerpt else "")
+    )
+
+
+def turnaround_prompt(asset: Asset, views: tuple[str, ...], direction: str, style: str = "") -> str:
     brief = json.dumps(creative_details(asset), ensure_ascii=False)
     return "\n".join(
         part
         for part in (
             f"Create one landscape character model sheet for {asset.name}.",
             f"Saved character design: {brief}",
+            project_direction(style),
             "Use the supplied character image for identity and apply the appearance changes in the saved design. "
             "Keep the face, proportions, clothing and colors "
             "consistent across views. Show the requested views in order, with space between figures, "
@@ -138,6 +151,7 @@ async def generate_profile(
     locale: str,
     *,
     selected_views: tuple[str, ...] | None = None,
+    style: str = "",
 ) -> dict[str, str]:
     schema = PROFILE_TYPES[asset.kind] if selected_views is None else TurnaroundPlan
     # Platform settings choose the text backend. The project is used only for usage attribution.
@@ -177,6 +191,7 @@ async def generate_profile(
                     )[:4000],
                     "currentDraft": current,
                     "creativeDirection": direction,
+                    "projectDirection": project_direction(style),
                     **({"selectedViews": selected_views} if selected_views is not None else {}),
                     "sourceExcerpt": excerpt,
                 },

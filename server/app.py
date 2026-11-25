@@ -411,6 +411,7 @@ async def lifespan(app: FastAPI):
     await _payment_runtime.start()
     await _generation_runtime.start()
     await _audio_runtime.start()
+    _asset_runtime.start_production()
 
     projects_root = app_data_dir()
 
@@ -536,6 +537,7 @@ async def lifespan(app: FastAPI):
         _storyboard_runtime.close()
     if _editing_runtime is not None:
         await _editing_runtime.close()
+    await _asset_runtime.stop_production()
     _asset_runtime.close()
     await _projects_runtime.close()
     _content_runtime.close()
@@ -746,6 +748,7 @@ try:
         generation_submitter=_generation_runtime.submit,
         generation_asset_resolver=_generation_runtime.generated_artifact_file,
         generation_task_resolver=_generation_runtime.get_task,
+        image_progress=lambda ctx, project, ids: _generation_runtime.creator_queue().asset_images(ctx, project, ids),
     )
 except (AssetRuntimeConfigurationError, ValueError) as error:
     logger.warning("M04 asset runtime unavailable: %s", error)
@@ -754,6 +757,7 @@ except (AssetRuntimeConfigurationError, ValueError) as error:
         generation_submitter=_generation_runtime.submit,
         generation_asset_resolver=_generation_runtime.generated_artifact_file,
         generation_task_resolver=_generation_runtime.get_task,
+        image_progress=lambda ctx, project, ids: _generation_runtime.creator_queue().asset_images(ctx, project, ids),
     )
 
 # 缺失 M05 部署前置时不影响主应用启动；相关接口保持稳定 503，且绝不退回内存实现。

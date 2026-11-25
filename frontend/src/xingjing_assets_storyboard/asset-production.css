@@ -1,0 +1,215 @@
+.xj-production-badges,
+.xj-bulk-tabs,
+.xj-bulk-tabs button,
+.xj-recipe-direction dt,
+.xj-recipe > button,
+.xj-lib-paging > label,
+.xj-recipe p[role="status"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.xj-recipe h3 {
+  font-weight: 650;
+  font-size: 1rem;
+}
+.xj-recipe-direction dd {
+  font-size: 0.85rem;
+  color: #cbc6d9;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.xj-lib-paging select {
+  background: #101219;
+  color: #f2eefb;
+  border: 1px solid #464254;
+  border-radius: 7px;
+  padding: 7px 10px;
+}
+.xj-bulk-tabs button[aria-pressed="true"] {
+  color: #ecdeff;
+  background: #342c47;
+  border-color: #82719e;
+}
+.xj-production-badges {
+  margin-top: 7px;
+  gap: 5px 10px;
+  flex-wrap: wrap;
+}
+.xj-production-badges span,
+.xj-production-badges a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #aeb5c4;
+  font-size: 0.74rem;
+}
+.xj-production-badges [data-tone="good"] {
+  color: #a0d7bc;
+}
+.xj-production-badges [data-tone="work"] {
+  color: #d0b7fc;
+}
+.xj-production-badges [data-tone="warn"] {
+  color: #f6c28e;
+}
+.xj-lib-paging {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 0 12px;
+  border-top: 1px solid var(--lib-line);
+}
+.xj-lib-paging > label {
+  font-size: 0.78rem;
+  color: #cbc7d4;
+  white-space: nowrap;
+  padding: 9px 0;
+}
+.xj-lib-paging > nav {
+  flex: 1;
+  min-width: min(270px, 100%);
+  border: 0;
+}
+.xj-bulk-tabs {
+  padding: 12px 20px 0;
+  gap: 4px;
+}
+.xj-bulk-tabs button {
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font-size: 0.85rem;
+}
+.xj-bulk-workspace {
+  width: min(610px, calc(100vw - 24px));
+}
+.xj-bulk-workspace [hidden] {
+  display: none;
+}
+.xj-bulk-workspace .xj-permission-body > label > select {
+  width: 100%;
+  margin-top: 4px;
+}
+.xj-bulk-workspace .xj-recipe {
+  display: grid;
+  gap: 14px;
+}
+.xj-recipe-direction {
+  background: #1e1d29;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.xj-recipe-direction dt {
+  font-size: 0.77rem;
+  color: #cfb9f6;
+  margin-bottom: 3px;
+}
+.xj-recipe fieldset {
+  display: grid;
+  gap: 6px;
+}
+.xj-bulk-workspace .xj-recipe .xj-recipe-step {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  align-items: center;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid #383747;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.xj-recipe-step:has(input:checked) {
+  background: #231f30;
+  border-color: #746386;
+}
+.xj-bulk-workspace .xj-recipe-step input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: #bf9bf3;
+}
+.xj-recipe-step small {
+  display: block;
+  font-size: 0.77rem;
+  color: #b9b8c6;
+  line-height: 1.5;
+}
+.xj-recipe-step strong {
+  font-size: 0.89rem;
+  font-weight: 600;
+}
+.xj-recipe > button,
+.xj-bulk-workspace .xj-permission-body > .xj-lib-primary {
+  justify-content: center;
+  min-height: 38px;
+}
+@media (max-width: 620px) {
+  .xj-bulk-workspace .xj-recipe .xj-recipe-step {
+    grid-template-columns: auto auto 1fr;
+  }
+  .xj-recipe-step > small {
+    grid-column: 3;
+  }
+  .xj-lib-paging {
+    gap: 0;
+  }
+}
+
+.xj-production-badges a {
+  color: inherit;
+  border-radius: 3px;
+  text-underline-offset: 3px;
+}
+.xj-production-badges a:hover,
+.xj-production-badges a:focus-visible {
+  text-decoration: underline;
+}
+.xj-bulk-workspace .xj-recipe-step > svg {
+  color: #c7b2ef;
+  flex-shrink: 0;
+}
+.xj-bulk-workspace .xj-recipe-step > small {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: #d9c4ff;
+}
+.xj-bulk-workspace .xj-recipe-step:focus-within {
+  outline: 2px solid #b99be9;
+  outline-offset: 2px;
+}
+.xj-bulk-workspace .xj-recipe-step:has(input:disabled:not(:checked)) {
+  opacity: 0.68;
+  cursor: default;
+}
+.xj-bulk-workspace .xj-recipe p {
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+.xj-bulk-workspace .xj-recipe-direction dd {
+  margin: 0;
+}
+.xj-bulk-workspace .xj-recipe fieldset {
+  min-width: 0;
+}
+
+.xj-recipe-direction dt button {
+  margin-left: auto;
+}
+.xj-bulk-workspace .xj-recipe-existing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 0.85rem;
+}
+.xj-bulk-workspace .xj-recipe-existing select {
+  border: 1px solid #484653;
+  background: #11131c;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font: inherit;
+}

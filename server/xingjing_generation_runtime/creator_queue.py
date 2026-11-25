@@ -91,6 +91,49 @@ class CreatorQueue:
         self.sessions = sessions
         self.gateway_available = gateway_available
 
+    async def asset_images(self, context: TrustedWorkspaceContext, project: str, ids: list[str]) -> dict[str, dict]:
+        if not ids:
+            return {}
+        query, state = _records(context, project)
+        request = TaskRow.snapshot["request"]
+        params = request["parameters"]
+        owner = params["asset_id"].as_string()
+        capability = request["capability"].as_string()
+        rank = func.row_number().over(
+            partition_by=(owner, capability), order_by=(TaskRow.created_at.desc(), TaskRow.task_id.desc())
+        )
+        ranked = (
+            query.with_only_columns(
+                owner.label("owner"),
+                capability.label("kind"),
+                state,
+                TaskRow.task_id.label("task"),
+                params["source_version_id"].as_string().label("source"),
+                params["art_direction_hash"].as_string().label("style_hash"),
+                TaskRow.snapshot["output_asset_ids"].label("outputs"),
+                rank.label("rank"),
+            )
+            .where(
+                owner.in_(ids),
+                or_(
+                    capability == "character_turnaround",
+                    and_(capability == "image_generation", params["asset_operation"].as_string() == "reference_image"),
+                ),
+            )
+            .subquery()
+        )
+        result: dict[str, dict] = {}
+        async with self.sessions() as session:
+            for row in await session.execute(select(ranked).where(ranked.c.rank == 1)):
+                result.setdefault(row.owner, {})["reference" if row.kind == "image_generation" else "turnaround"] = {
+                    "state": row.creator_state,
+                    "taskId": row.task,
+                    "source": row.source,
+                    "styleHash": row.style_hash,
+                    "outputId": row.outputs[0] if row.outputs else None,
+                }
+        return result
+
     async def can_restart(self, context: TrustedWorkspaceContext, project: str, task_id: str) -> bool:
         query, state = _records(context, project)
         async with self.sessions() as session:

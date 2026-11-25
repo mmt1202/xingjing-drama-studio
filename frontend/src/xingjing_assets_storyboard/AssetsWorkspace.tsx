@@ -452,6 +452,7 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
   const [browse] = useState(() => view === "library" ? recallLibrary(browseKey) : { query: {}, offset: 0, focusAsset: undefined });
   const [activeQuery, setActiveQuery] = useState<AssetListQuery>(browse.query);
   const [libraryOffset, setLibraryOffset] = useState(browse.offset);
+  const [libraryPageSize, setLibraryPageSize] = useState(("pageSize" in browse && browse.pageSize) || LIBRARY_PAGE_SIZE);
   const [libraryTotal, setLibraryTotal] = useState(0);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [permission, setPermission] = useState<{ asset: AssetItem; seed?: PermissionDraft }>();
@@ -460,7 +461,7 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
   const [activeAction, setActiveAction] = useState<string>();
   const busy = activeAction !== undefined;
   const [task, setTask] = useState<TaskReceipt>(); const [taskOwnerId, setTaskOwnerId] = useState<string>(); const [message, setMessage] = useState("");
-  const load = useCallback(async (query = activeQuery, append = false, offset = libraryOffset) => {
+  const load = useCallback(async (query = activeQuery, append = false, offset = libraryOffset, size = libraryPageSize) => {
     loadAbort.current?.abort();
     const controller = new AbortController();
     loadAbort.current = controller;
@@ -484,19 +485,19 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
       const pageQuery = {
         ...query,
         pageToken: activeView === "library" ? String(offset) : append ? nextToken ?? undefined : undefined,
-        pageSize: activeView === "library" ? LIBRARY_PAGE_SIZE : undefined,
+        pageSize: activeView === "library" ? size : undefined,
         marketItemId: activeView === "market-detail" ? targetAssetId : undefined,
       };
       let result = activeView === "market" || activeView === "market-detail" ? await api.listMarketAssets(scope, pageQuery, controller.signal) : await api.listAssets(scope, pageQuery, controller.signal);
       if (!active()) return;
       if (activeView === "library") {
         let total = result.total ?? offset + result.items.length + (result.nextToken ? 1 : 0);
-        const lastOffset = Math.max(0, Math.floor((total - 1) / LIBRARY_PAGE_SIZE) * LIBRARY_PAGE_SIZE);
+        const lastOffset = Math.max(0, Math.floor((total - 1) / size) * size);
         if (offset > lastOffset) {
           result = await api.listAssets(scope, { ...pageQuery, pageToken: String(lastOffset) }, controller.signal);
           if (!active()) return;
           setLibraryOffset(lastOffset);
-          rememberLibrary(browseKey, { query, offset: lastOffset });
+          rememberLibrary(browseKey, { query, offset: lastOffset, pageSize: size });
           total = result.total ?? lastOffset + result.items.length;
         }
         setLibraryTotal(total);
@@ -509,7 +510,7 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
       else if (exactDetail) setDetail((current) => ({ key: detailKey, loading: false, asset: current?.key === detailKey ? current.asset : undefined, error: cause }));
       else setError(cause);
     } finally { if (active() && activeView === "library") setLibraryLoading(false); }
-  }, [browseKey, libraryOffset, activeQuery, activeView, api, detailKey, detailView, exactDetail, targetAssetId, nextToken, scope]);
+  }, [browseKey, libraryOffset, libraryPageSize, activeQuery, activeView, api, detailKey, detailView, exactDetail, targetAssetId, nextToken, scope]);
   useEffect(() => {
     const timer = window.setTimeout(() => { void load(); }, 0);
     return () => { window.clearTimeout(timer); loadAbort.current?.abort(); loadSequence.current += 1; };
@@ -552,7 +553,7 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
   const projectId = scope.projectId ?? currentAsset?.projectId;
   const [historyReload, setHistoryReload] = useState(0);
   const [characterHistory, setCharacterHistory] = useState<{ key: string; state: "ready" | "failed" }>();
-  const fetchCharacterHistory = (activeView === "turnaround" || activeView === "editor") && currentAsset?.type === "character" && typeof api.getLatestCharacterImage === "function";
+  const fetchImageHistory = (activeView === "turnaround" || activeView === "editor") && Boolean(currentAsset && currentAsset.type !== "voice") && typeof api.getLatestCharacterImage === "function";
   const historyKey = JSON.stringify([taskStorageKey, historyReload]);
   const models = useAssetImageModels(api, scope.workspaceId, detailView && currentAsset && currentAsset.type !== "voice" ? projectId : undefined);
   const assetError = sourceError?.assetId && sourceError.assetId === currentAssetId ? sourceError : undefined;
@@ -592,13 +593,13 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
   useEffect(() => {
     if (!taskStorageKey || !currentAssetId || !projectId) return;
     const retained = readAssetTask(taskStorageKey);
-    if (!retained && !fetchCharacterHistory) return;
+    if (!retained && !fetchImageHistory) return;
     const controller = new AbortController();
     void Promise.resolve().then(async () => {
       if (controller.signal.aborted) return;
       const lookupScope = { workspaceId: scope.workspaceId, projectId };
       try {
-        const receipt = fetchCharacterHistory && api.getLatestCharacterImage
+        const receipt = fetchImageHistory && api.getLatestCharacterImage
           ? await api.getLatestCharacterImage(lookupScope, currentAssetId, controller.signal) : retained;
         if (controller.signal.aborted) return;
         setTaskOwnerId(currentAssetId);
@@ -607,15 +608,15 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
           const latest = await api.getGenerationTask(lookupScope, receipt, controller.signal);
           if (!controller.signal.aborted) setTask((previous) => previous?.taskId === receipt.taskId ? latest : previous);
         }
-        if (fetchCharacterHistory && !controller.signal.aborted) setCharacterHistory({ key: historyKey, state: "ready" });
+        if (fetchImageHistory && !controller.signal.aborted) setCharacterHistory({ key: historyKey, state: "ready" });
       } catch (cause) {
         if (controller.signal.aborted) return;
-        if (fetchCharacterHistory) setCharacterHistory({ key: historyKey, state: "failed" });
+        if (fetchImageHistory) setCharacterHistory({ key: historyKey, state: "failed" });
         else setError(cause);
       }
     });
     return () => controller.abort();
-  }, [api, taskStorageKey, currentAssetId, projectId, scope.workspaceId, fetchCharacterHistory, historyKey]);
+  }, [api, taskStorageKey, currentAssetId, projectId, scope.workspaceId, fetchImageHistory, historyKey]);
   useEffect(() => {
     if (!taskStorageKey || !task || !currentAsset || currentAsset.id !== taskOwnerId) return;
     let active = true;
@@ -724,7 +725,7 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
     ? [libraryText("episode", { number: scope.episodeId }), episodeTitle].filter(Boolean).join(" · ")
     : libraryText(hasProjectContext ? "currentProject" : "workspace");
   const openFromLibrary = (asset: AssetItem) => {
-    rememberLibrary(browseKey, { query: activeQuery, offset: libraryOffset, focusAsset: asset.id });
+    rememberLibrary(browseKey, { query: activeQuery, offset: libraryOffset, pageSize: libraryPageSize, focusAsset: asset.id });
     navigate("editor", asset.id);
   };
   const discardEdits = () => {
@@ -754,13 +755,13 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
     {activeView === "extract" ? <AssetExtraction {...sourceProps} api={api} scope={scope} task={taskOwnerId ? undefined : task} onLibrary={() => navigate("library")} onOpenAsset={(id) => navigate("editor", id)} onRun={(scriptVersionId, types, interpretNarration) => run("extractAssets", { scriptVersionId, assetTypes: types, ...(interpretNarration ? { interpretNarration } : {}) })} /> : null}
     {activeView === "library" ? <AssetLibrary key={browseKey} scope={scope} api={api} actorId={context.user.id} onRefresh={() => void load()} scopeTitle={scopeTitle} episode={Boolean(scope.episodeId)} project={hasProjectContext} manage={canManage}
       onConfirm={async (action, payload) => (await run(action, payload, undefined, undefined))?.batch}
-      ownerProject={scope.projectId} assets={assets} total={libraryTotal} offset={libraryOffset} query={activeQuery}
+      ownerProject={scope.projectId} assets={assets} pageSize={libraryPageSize} total={libraryTotal} offset={libraryOffset} query={activeQuery}
       loading={libraryLoading} busy={busy} restoreFocus={browse.focusAsset}
       manual={hasProjectContext && canManage ? <ManualAssetCreate key={draftReset} {...sourceProps} onDirty={setDraftBlocked}
         onCreate={(payload) => void run("createAsset", payload, undefined, undefined)} /> : undefined}
-      onApply={(query, offset) => {
-        setActiveQuery(query); setLibraryOffset(offset);
-        rememberLibrary(browseKey, { query, offset }); void load(query, false, offset);
+      onApply={(query, offset, size = libraryPageSize) => {
+        setActiveQuery(query); setLibraryOffset(offset); setLibraryPageSize(size);
+        rememberLibrary(browseKey, { query, offset, pageSize: size }); void load(query, false, offset, size);
       }}
       onOpen={openFromLibrary} onRights={(asset) => setPermission({ asset })} /> : null}
     {permission ? <AssetPermissionDialog key={permission.asset.id} initial={permission.asset} seed={permission.seed} api={api} scope={scope}
@@ -801,7 +802,7 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
       : <StatePanel title={generationText("detailFailed")} actionLabel={libraryText("returnLibrary")} onAction={() => navigate("library")} /> : null}
     {activeView === "turnaround" ? currentAsset?.type === "character" ? <div className="xj-turn-wrap"><CharacterTurnaroundStudio key={JSON.stringify([context.user.id, scope.workspaceId, currentAsset.id])} api={api} asset={currentAsset} initialStage={initialDrawing}
       scope={{ actorId: context.user.id, workspaceId: scope.workspaceId, projectId: projectId ?? null }} generation={generation} task={taskOwnerId === currentAsset.id ? task : undefined}
-      historyState={!fetchCharacterHistory ? "ready" : characterHistory?.key === historyKey ? characterHistory.state : "checking"} reloadHistory={() => setHistoryReload((value) => value + 1)}
+      historyState={!fetchImageHistory ? "ready" : characterHistory?.key === historyKey ? characterHistory.state : "checking"} reloadHistory={() => setHistoryReload((value) => value + 1)}
       canEdit={canManage && (!scope.projectId || currentAsset.projectId === scope.projectId)} busy={busy} dirty={draftBlocked} reset={draftReset} conflict={Boolean(conflict)}
       onDirty={setDraftBlocked} onReload={() => { setConflict(undefined); void load(); }} onSave={(payload, version) => void run("updateAsset", payload, currentAsset, version)}
       onGenerate={(action, payload) => void run(action, payload)} onAdopt={(generatedAssetId) => void run("adoptGenerationOutput", { generatedAssetId })} /></div>

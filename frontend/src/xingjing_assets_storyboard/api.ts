@@ -7,6 +7,8 @@ import type {
   AssetActionResult,
   AssetItem,
   AssetListQuery,
+  LibraryProduction,
+  ProjectArtDirection,
   AssetsStoryboardPort,
   CharacterArtworkPage,
   ExtractionHistory,
@@ -409,6 +411,21 @@ export function createAssetsStoryboardApi(
         : `/workspaces/${encodeURIComponent(scope.workspaceId)}/assets`;
       const result = await request<{ asset: AssetItem }>(scope, `${base}/${encodeURIComponent(assetId)}`, {}, signal);
       return result.data.asset;
+    },
+    async readArtStyle(scope, signal) {
+      return (await request<ProjectArtDirection>(scope, `/projects/${requireProject(scope)}/assets/production/style`, {}, signal)).data;
+    },
+    async saveArtStyle(scope, previous, style, design) {
+      return (await request<ProjectArtDirection>(scope, `/projects/${requireProject(scope)}/assets/production/style`,
+        { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ previous, style, design }) })).data;
+    },
+    async getLibraryProduction(scope, ids, signal) {
+      return (await request<Record<string, LibraryProduction>>(scope, `/projects/${requireProject(scope)}/assets/production/status`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }) }, signal)).data;
+    },
+    async startLibraryProduction(scope, input) {
+      return (await request<{accepted: number; skipped: number}>(scope, `/projects/${requireProject(scope)}/assets/production/orders`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })).data;
     },
     listAssets: (scope, query = {}, signal) =>
       list<AssetItem>(

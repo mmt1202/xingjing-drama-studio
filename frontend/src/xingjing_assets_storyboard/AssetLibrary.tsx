@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useAssetEditorTranslation } from "./editor-i18n";
 import {
   BookOpen,
@@ -19,10 +19,14 @@ import { useAssetLibraryTranslation } from "./asset-library-i18n";
 import type { AssetItem, AssetListQuery, AssetsStoryboardPort, AssetType, BatchReceipt, RightsStatus, WorkspaceProjectScope } from "./contracts";
 import { BatchResultPanel } from "./ui";
 import { AssetBatchDialog } from "./AssetBatchDialog";
-import { batchEligible, type AssetBatchMode } from "./asset-batch";
+import { ArtDirectionSummary, DirectionPicker, useArtDirection } from "./ArtDirection";
+import { AssetProductionStatus, usePageProduction } from "./AssetProduction";
+import { useProductionText } from "./production-i18n";
 import "./asset-library.css";
+import "./asset-production.css";
 
 export const LIBRARY_PAGE_SIZE = 12;
+const pageSizes = [12, 24, 48, 96];
 export const assetKinds = { character: UserRound, scene: MapPin, prop: Boxes, costume: Shirt, voice: Mic };
 const states: readonly RightsStatus[] = ["missing", "pending", "verified", "expired", "blocked"];
 export const rightsAction = {
@@ -32,7 +36,7 @@ export const rightsAction = {
   expired: "renew",
   blocked: "replace",
 } as const;
-type BrowseState = { query: AssetListQuery; offset: number; focusAsset?: string };
+type BrowseState = { query: AssetListQuery; offset: number; pageSize?: number; focusAsset?: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -47,12 +51,13 @@ export function recallLibrary(key: string): BrowseState {
       Number.isSafeInteger(saved.offset) &&
       saved.offset >= 0 &&
       saved.offset <= 2147483647 &&
-      saved.offset % LIBRARY_PAGE_SIZE === 0 &&
+      saved.offset % (pageSizes.includes(Number(saved.pageSize)) ? Number(saved.pageSize) : LIBRARY_PAGE_SIZE) === 0 &&
       isRecord(saved.query)
     ) {
       const { search, assetType, rightsStatus } = saved.query;
       return {
         offset: saved.offset,
+        pageSize: pageSizes.includes(Number(saved.pageSize)) ? Number(saved.pageSize) : LIBRARY_PAGE_SIZE,
         query: {
           search: typeof search === "string" ? search : undefined,
           assetType:
@@ -96,7 +101,8 @@ interface LibraryProps {
   onRefresh: () => void;
   onConfirm: (action: "confirmAssets" | "retryFailedItems", payload: Record<string, unknown>) => Promise<BatchReceipt | undefined>;
   manual?: ReactNode;
-  onApply: (query: AssetListQuery, offset: number) => void;
+  pageSize: number;
+  onApply: (query: AssetListQuery, offset: number, pageSize?: number) => void;
   onOpen: (asset: AssetItem) => void;
   onRights: (asset: AssetItem) => void;
 }
@@ -104,13 +110,23 @@ interface LibraryProps {
 export function AssetLibrary(props: LibraryProps) {
   const { t } = useAssetLibraryTranslation();
   const { t: editor } = useAssetEditorTranslation();
-  const { query, assets, offset, total } = props;
+  const { query, assets, offset, total, pageSize } = props;
+  const { t: pt } = useProductionText();
+  const art = useArtDirection(props.api, props.scope, props.project);
+  const [editingStyle, setEditingStyle] = useState(false);
+  const editStyle = props.manage && props.api.saveArtStyle && art.value ? () => setEditingStyle(true) : undefined;
+  const [progressRevision, refreshProduction] = useState(0);
+  const production = usePageProduction(props.api, props.scope, assets, progressRevision, props.onRefresh);
+  const [selecting, setSelecting] = useState(false);
+  const [selectionError, setSelectionError] = useState(false);
+  const selectionRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => selectionRequest.current?.abort(), []);
   const [search, setSearch] = useState(query.search ?? "");
   const [selected, setSelected] = useState<readonly AssetItem[]>([]);
-  const [mode, setMode] = useState<AssetBatchMode>();
+  const [mode, setMode] = useState<"rights" | "production">();
   const [report, setReport] = useState<{ receipt: BatchReceipt; assets: readonly AssetItem[] }>();
   const pending = selected.filter((asset) => asset.rightsStatus === "pending");
-  const projectConfirmation = props.project && pending.length > 0 && pending.length <= 100;
+  const projectConfirmation = props.project && pending.length > 0 && pending.length === selected.length && pending.length <= 100;
   const manageable = (asset: AssetItem) => props.manage && Boolean(props.ownerProject || asset.projectId)
     && (!props.ownerProject || !asset.projectId || props.ownerProject === asset.projectId);
   const page = assets.filter(manageable);
@@ -122,6 +138,34 @@ export function AssetLibrary(props: LibraryProps) {
       ? [...previous.filter((asset) => !ids.has(asset.id)), ...items]
       : previous.filter((asset) => !ids.has(asset.id)));
   };
+  function resetSelection() {
+    selectionRequest.current?.abort();
+    setSelecting(false); setSelectionError(false); setSelected([]); setReport(undefined);
+  }
+  async function selectMatches() {
+    selectionRequest.current?.abort();
+    const controller = new AbortController();
+    selectionRequest.current = controller;
+    setSelecting(true); setSelectionError(false);
+    try {
+      const found = new Map<string, AssetItem>();
+      const tokens = new Set<string>();
+      let token: string | undefined;
+      let fetched = 0;
+      do {
+        const result = await props.api.listAssets(props.scope,{...query,pageSize: 200,pageToken: token},controller.signal);
+        if (controller.signal.aborted) return;
+        for (const asset of result.items) if (manageable(asset)) found.set(asset.id,asset);
+        fetched += result.items.length;
+        token = result.nextToken || undefined;
+        if (result.total !== undefined && result.total !== total || token && tokens.has(token)) throw new Error("list changed");
+        if (token) tokens.add(token);
+      } while (token);
+      if (fetched !== total) throw new Error("list changed");
+      setSelected([...found.values()]);
+    } catch { if (!controller.signal.aborted) setSelectionError(true); }
+    finally { if (!controller.signal.aborted) setSelecting(false); }
+  }
   const results = useRef<HTMLElement>(null);
   const focused = useRef(false);
   const scrollOnLoad = useRef(false);
@@ -142,8 +186,7 @@ export function AssetLibrary(props: LibraryProps) {
   }, [props.loading, props.restoreFocus, assets]);
   const filtered = Boolean(query.search || query.assetType || query.rightsStatus);
   function filter(changes: Partial<AssetListQuery>) {
-    setSelected([]);
-    setReport(undefined);
+    resetSelection();
     props.onApply({ ...query, search: search.trim() || undefined, ...changes }, 0);
   }
   async function confirm(items: readonly AssetItem[], previousOperationId?: string) {
@@ -166,6 +209,7 @@ export function AssetLibrary(props: LibraryProps) {
   }
   return (
     <div className="xj-asset-library">
+      {props.project && props.api.readArtStyle && <ArtDirectionSummary value={art.value} failed={art.failed} edit={editStyle} reload={art.reload}/>}
       <details className="xj-lib-guide">
         <summary>
           <CircleHelp size={17} aria-hidden="true" />
@@ -250,8 +294,7 @@ export function AssetLibrary(props: LibraryProps) {
               className="xj-lib-textbtn"
               onClick={() => {
                 setSearch("");
-                setSelected([]);
-                setReport(undefined);
+                resetSelection();
                 props.onApply({}, 0);
               }}
             >
@@ -268,19 +311,22 @@ export function AssetLibrary(props: LibraryProps) {
                 disabled={props.busy || props.loading || !page.length} onChange={() => changeSelection(page, !pageSelected)} />
               {t("pageSelect")}
             </label>
+            {total > page.length && <button type="button" className="xj-lib-textbtn" disabled={props.busy || props.loading || selecting || selected.length === total}
+              onClick={() => void selectMatches()}>{pt(selecting ? "collect" : "all",{count: total})}</button>}
             <span aria-live="polite">{t("selected", { count: selected.length })}</span>
             {selected.length > 0 && <button type="button" className="xj-lib-textbtn" onClick={() => setSelected([])}>{t("clearSelection")}</button>}
             <div className="xj-batch-buttons">
-              {(["registerMany", "reviewMany", "imageMany"] as const).filter((action) => action !== "imageMany" || props.project).map((action) => (
-                <button type="button" key={action} className="xj-lib-btn" disabled={props.busy || props.loading ||
-                  !(action === "reviewMany" && projectConfirmation) && !selected.some((asset) => batchEligible(action, asset))}
-                  onClick={() => { if (action === "reviewMany" && projectConfirmation) void confirm(pending); else setMode(action); }}>
-                  {t(action === "reviewMany" && props.project ? "bulk" : action)}</button>
-              ))}
+              <button type="button" className="xj-lib-btn" disabled={!selected.length || selecting || props.busy || props.loading}
+                onClick={() => setMode("rights")}>{pt("license")}</button>
+              {projectConfirmation && <button type="button" className="xj-lib-btn" disabled={selecting || props.busy || props.loading}
+                onClick={() => void confirm(pending)}>{t("bulk")}</button>}
+              {props.project && <button type="button" className="xj-lib-primary" disabled={!selected.length || selecting || props.busy || props.loading}
+                onClick={() => setMode("production")}>{pt("produce")}</button>}
             </div>
             {projectConfirmation && <p className="xj-lib-note">{t("bulkHint", { count: pending.length })}</p>}
           </div>
         ) : null}
+        {selectionError && <p role="alert" className="xj-lib-note">{pt("collectionError")}</p>}
         {report && <BatchResultPanel hideOperationId receipt={report.receipt} busy={props.busy}
           onRetry={(ids) => void confirm(report.assets.filter((asset) => ids.includes(asset.id)), report.receipt.operationId)} />}
         {assets.length ? (
@@ -320,6 +366,8 @@ export function AssetLibrary(props: LibraryProps) {
                       </button>
                     </div>
                     <p title={description}>{description || t("noDescription")}</p>
+                    <AssetProductionStatus asset={asset} progress={production?.data?.[asset.id]} known={Boolean(production?.data)} failed={production?.error}
+                      scope={props.scope}/>
                   </div>
                   <span className="xj-lib-shots">
                     <Clapperboard size={14} aria-hidden="true" />
@@ -369,11 +417,15 @@ export function AssetLibrary(props: LibraryProps) {
             <p>{t(filtered ? "noMatchHint" : props.project ? "noneProject" : "noneWorkspace")}</p>
           </div>
         )}
-        {total > LIBRARY_PAGE_SIZE ? (
+        {total > 0 && <div className="xj-lib-paging"><label>{pt("size")}<select value={pageSize} disabled={props.busy || props.loading} onChange={(e) => {
+          const size = Number(e.target.value);
+          scrollOnLoad.current = true;
+          props.onApply(query, Math.floor(offset / size) * size, size);
+        }}>{pageSizes.map((size) => <option key={size} value={size}>{size}</option>)}</select></label>
           <Pagination
             label={t("pagination")}
             total={total}
-            pageSize={LIBRARY_PAGE_SIZE}
+            pageSize={pageSize}
             offset={offset}
             disabled={props.loading || props.busy}
             onOffsetChange={(value) => {
@@ -381,9 +433,10 @@ export function AssetLibrary(props: LibraryProps) {
               props.onApply(query, value);
             }}
           />
-        ) : null}
+        </div>}
       </section>
-      {mode && <AssetBatchDialog key={mode} mode={mode} assets={selected} scope={props.scope} actorId={props.actorId} api={props.api}
+      {mode && <AssetBatchDialog key={mode} tab={mode} style={art.value} onEditStyle={editStyle} onReloadStyle={art.reload} assets={selected} scope={props.scope} api={props.api}
+        onQueued={() => {refreshProduction((n) => n+1); props.onRefresh();}}
         onClose={(updated) => {
           setMode(undefined);
           if (updated.length) {
@@ -392,6 +445,7 @@ export function AssetLibrary(props: LibraryProps) {
             props.onRefresh();
           }
         }} />}
+      {editingStyle && art.value && <DirectionPicker api={props.api} scope={props.scope} value={art.value} onSave={art.setValue} onClose={()=>setEditingStyle(false)} />}
     </div>
   );
 }

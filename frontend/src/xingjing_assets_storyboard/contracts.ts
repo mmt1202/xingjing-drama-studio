@@ -128,6 +128,15 @@ export interface RightsRecord {
   readonly status: RightsStatus;
 }
 
+export type ProductionStep = "profile" | "reference" | "turnaround";
+export interface LibraryImageProgress { state: string; taskId?: string; source: string; outputId?: string | null; hasOutput?: boolean }
+export interface LibraryProduction {
+  reference?: LibraryImageProgress;
+  turnaround?: LibraryImageProgress;
+  order?: { state: "active" | "done" | "failed"; step: ProductionStep; reason?: string | null } | null;
+}
+export interface ProductionRequest { runId: string; steps: ProductionStep[]; style: string; sources: Record<string, string>; redraw?: boolean }
+
 export interface AssetItem {
   readonly id: string;
   readonly projectId?: string;
@@ -446,7 +455,14 @@ export interface SmartStoryboardInputs {
   selected: SmartEpisodeInputs | null;
 }
 
+export interface DirectionChoices { world: string; look: string; notes: string }
+export interface ProjectArtDirection { style: string; design?: DirectionChoices | null; canGenerate: boolean }
+
 export interface AssetsStoryboardPort {
+  readArtStyle?(scope: WorkspaceProjectScope, signal?: AbortSignal): Promise<ProjectArtDirection>;
+  saveArtStyle?(scope: WorkspaceProjectScope, previous: string, style: string, design: DirectionChoices): Promise<ProjectArtDirection>;
+  getLibraryProduction?(scope: WorkspaceProjectScope, ids: string[], signal?: AbortSignal): Promise<Record<string, LibraryProduction>>;
+  startLibraryProduction?(scope: WorkspaceProjectScope, input: ProductionRequest): Promise<{ accepted: number; skipped: number }>;
   getCharacterArtworks?(scope: WorkspaceProjectScope, assetId: string, offset: number, limit: number, signal?: AbortSignal): Promise<CharacterArtworkPage>;
   getSmartInputs?(scope: WorkspaceProjectScope, signal?: AbortSignal): Promise<SmartStoryboardInputs>;
   getFrozenScriptSources?(scope: WorkspaceProjectScope, signal?: AbortSignal): Promise<FrozenScriptSources>;
