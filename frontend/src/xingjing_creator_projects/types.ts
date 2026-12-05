@@ -1,3 +1,5 @@
+import type { AiSelection } from "@/xingjing_ai/overrides";
+
 export type Permission = "project.view" | "project.manage" | "script.view" | "script.manage" | "billing.view" | "billing.budget.manage";
 
 export interface SessionContext {
@@ -10,7 +12,7 @@ export interface SessionContext {
 export interface ProjectSummary { id: string; name: string; type: string; targetPlatform: string; ownerName: string; productionStatus: string; archived: boolean; version: number; updatedAt: string; setupState?: "draft" | "ready"; configuration?: ProjectSetup }
 export interface ProjectDetail extends ProjectSummary { budgetMinor?: number; budgetUnit?: string; episodes?: Array<{ id: string; title: string; status: string }> }
 
-export interface ScriptScene { sceneId: string; heading: { location?: string; timeOfDay?: string | null; setting?: string | null }; paragraphs: Array<{ paragraphId: string; kind: string; text: string; sourceText: string; speaker: string | null }> }
+export interface ScriptScene { sceneId: string; headingStart?: number | null; heading: { location?: string; timeOfDay?: string | null; setting?: string | null }; paragraphs: Array<{ paragraphId: string; kind: string; text: string; sourceText: string; speaker: string | null }> }
 export interface CharacterInsight { name: string; appearances: number; description: string }
 export interface ContentAnalysis { wordCount: number; characterCount: number; sceneCount: number; dialogueCount: number; estimatedDurationMs: number; estimatedEpisodeCount: number; sensitiveTerms: string[]; characters: CharacterInsight[]; locations: string[]; props: string[]; relationships: Array<{ source: string; target: string; relation: string }>; storyBeats: Array<{ label: string; summary: string; sceneIds: string[] }>; episodeSuggestions: string[] }
 export interface ScriptTextMapping { targetId: string; sourceStart: number; sourceEnd: number }
@@ -29,8 +31,10 @@ export interface ScriptCatalogItem { id: string; title: string; filename: string
 export interface PageResult<T> { items: T[]; nextToken: string | null; total?: number; offset?: number; limit?: number }
 
 export type ProjectAction = "create" | "update" | "updateOverview" | "archive" | "restore" | "advance" | "rollback" | "saveDraft" | "activate";
-export type ScriptAction = "import" | "revise" | "setDirectorProfile" | "confirmDirectorProfile" | "freeze" | "compareVersions" | "analyze" | "generateDirector" | "rewrite";
-export type ScriptActionResult = ScriptDocument | ScriptComparison;
+export type ScriptAction = "import" | "revise" | "setDirectorProfile" | "confirmDirectorProfile" | "confirmProduction" | "freeze" | "compareVersions" | "analyze" | "generateDirector" | "rewrite" | "replacePassage";
+export interface ScriptSuggestion { paragraphId: string; revision: number; original: string; reason: string; replacement: string }
+export type ScriptAiKind = "script" | "rewrite" | "director" | "passage";
+export type ScriptActionResult = ScriptDocument | ScriptComparison | { script: ScriptDocument; candidateReady: true };
 
 export interface CreatorProjectsPort {
   getSessionContext(): Promise<SessionContext>;
@@ -42,9 +46,10 @@ export interface CreatorProjectsPort {
   listScripts(projectId: string, params?: { offset?: number; limit?: number; query?: string; locked?: boolean }): Promise<PageResult<ScriptDocument>>;
   getScript?(projectId: string, scriptId: string, signal?: AbortSignal): Promise<ScriptDocument>;
   inspectScriptSource?(projectId: string, scriptId: string, signal?: AbortSignal): Promise<ScriptRecognition>;
-  getContentAiReadiness?(projectId: string, signal?: AbortSignal): Promise<ContentAiReadiness>;
+  getContentAiReadiness?(projectId: string, signal?: AbortSignal, kind?: ScriptAiKind, aiOptions?: AiSelection): Promise<ContentAiReadiness>;
+  suggestScriptPassage?(projectId: string, scriptId: string, revision: number, paragraphId: string, aiOptions?: AiSelection): Promise<ScriptSuggestion>;
   importScriptFile(projectId: string, title: string, file: File): Promise<ScriptDocument>;
-  scriptAction(projectId: string, action: ScriptAction, payload?: unknown, revision?: number, targetId?: string): Promise<ScriptActionResult>;
+  scriptAction(projectId: string, action: ScriptAction, payload?: unknown, revision?: number, targetId?: string, aiOptions?: AiSelection): Promise<ScriptActionResult>;
 }
 
 export type TargetPlatform = "douyin" | "kuaishou" | "wechat" | "bilibili" | "web";

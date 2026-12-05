@@ -189,6 +189,7 @@ export function GenerationWorkbench({ scope, view: incomingView = "center", api:
     if (!(error instanceof GenerationCenterApiError)) return t("actionError");
     if (error.code === "GENERATION_INSUFFICIENT_CREDITS") return submissionText("askOwner");
     if (error.code === "GENERATION_WORKSPACE_CONCURRENCY_LIMIT") return t("atCapacity");
+    if (error.code === "GENERATION_SHOT_REVIEW_REQUIRED") return t("reviewShotHelp");
     return t(error.status === 403 ? "forbidden" : error.status === 409 ? "conflict" : "actionError");
   };
   const performAction = async (task: GenerationTask, action: ProductionAction) => {
@@ -233,13 +234,19 @@ export function GenerationWorkbench({ scope, view: incomingView = "center", api:
   if (state === "loading") return <main className="grid place-items-center gap-2 p-8" aria-busy="true"><LoaderCircle className="animate-spin" /><p>{t("loading")}</p></main>;
   if (state === "forbidden" || state === "error") return <main className="p-6"><section role="alert"><h1>{t("loadError")}</h1><p>{message}</p>{state === "error" && <button className="xj-production-link" type="button" onClick={() => void load()}>{t("refresh")}</button>}</section></main>;
   const HeadingIcon = view === "tasks" ? ClipboardList : Icon;
+  const episodeQuery = scope.episodeId ? `?episodeId=${scope.episodeId}` : "";
+  const modes = config.submit && <nav aria-label={submissionText("generationModes")} className="flex flex-wrap gap-2">
+    {([ ["image", "modeImage"], ["text-to-video", "modeTextVideo"], ["image-to-video", "modeImageVideo"], ["first-last-video", "modeFrames"], ["video", "modeReferenceVideo"] ] as const).map(([mode, label]) =>
+      <a key={mode} href={`/app/workspaces/${encodeURIComponent(scope.workspaceId)}/projects/${encodeURIComponent(scope.projectId)}/generation/${mode}${episodeQuery}`} aria-current={view === mode ? "page" : undefined} className={`rounded-lg border px-3 py-2 text-sm ${view === mode ? "border-violet-300/60 bg-violet-500/20 text-white" : "border-white/10 text-slate-300 hover:bg-white/5"}`}>{submissionText(label)}</a>)}
+  </nav>;
   return <main className="xj-production-page"><header className="xj-production-title"><HeadingIcon size={23} aria-hidden="true" /><div>
-    <h1>{view === "tasks" ? t("title") : config.title}</h1>
-    <p>{[scope.projectName, view === "tasks" ? null : view === "center" ? submissionText("centerHelp") : config.description].filter(Boolean).join(" · ")}</p>
+    <h1>{view === "tasks" ? t("title") : view === "video" ? submissionText("modeReferenceVideo") : config.title}</h1>
+    <p>{[scope.projectName, view === "tasks" ? null : view === "center" ? submissionText("centerHelp") : view === "video" ? submissionText("referenceEpisodeHelp") : config.description].filter(Boolean).join(" · ")}</p>
   </div></header>
+    {modes && (scope.episodeId ? <details className="mb-5"><summary className="mb-2 cursor-pointer text-sm">{submissionText("generationModes")}</summary>{modes}</details> : <div className="mb-5">{modes}</div>)}
     {message && <p role="status" className="mb-3 rounded-lg border border-white/10 px-4 py-2 text-sm">{message}</p>}
     {view === "video-candidates" && <CandidateComparison scope={scope} candidates={candidates} total={candidateTotal} selecting={Boolean(busyId)} onSelectCandidate={(taskId, assetId, version) => void selectCandidateForTask(taskId, assetId, version)} />}
-    {config.submit && <div className="mb-5"><GenerationSubmissionForm key={`${sessionEpoch}:${scope.workspaceId}:${scope.projectId}:${view}`} config={config} scope={scope} api={api} onSubmitted={submitted} /></div>}
+    {config.submit && <div className="mb-5"><GenerationSubmissionForm key={`${sessionEpoch}:${scope.workspaceId}:${scope.projectId}:${scope.episodeId ?? ""}:${view}`} config={config} scope={scope} api={api} onSubmitted={submitted} /></div>}
     <ProductionQueue scope={scope} tasks={tasks} total={total} offset={offset} filters={filters} selected={selected} refreshing={refreshing} busy={Boolean(busyId)}
       onFilters={(next) => { closeDetail(); setMessage(""); saveLocation(next, 0); }} onPage={(next) => { closeDetail(); saveLocation(filters, next); }}
       onRefresh={() => { setMessage(""); void refresh(); }} onSelect={selectFromList} onClose={() => { closeDetail(); saveLocation(filters, offset); }} onAction={(task, action) => void performAction(task, action)}

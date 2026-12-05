@@ -318,6 +318,24 @@ class ModelRouteResolver:
                         health.status = "degraded"
                 health.checked_at = _now()
 
+    async def release_native_image_capacity(self, *, registry_key: str, release_key: str) -> None:
+        """Return a worker slot while leaving the unresolved submission and its billing evidence open."""
+        async with self._sessions.begin() as session:
+            health = await _lock_health(session, registry_key)
+            reservation = await session.get(ModelRouteReservationRow, release_key, with_for_update=True)
+            if (
+                reservation is None
+                or reservation.registry_key != registry_key
+                or reservation.kind != "native_image"
+                or reservation.released_at is not None
+                or not reservation.capacity_reserved
+            ):
+                return
+            reservation.capacity_reserved = False
+            await session.flush()
+            if health is not None:
+                health.active_calls = max(await _reserved_calls(session, registry_key), health.active_calls - 1)
+
     async def release(self, *, provider_id: str, model_id: str, succeeded: bool) -> None:
         async with self._sessions() as session, session.begin():
             model = await session.scalar(

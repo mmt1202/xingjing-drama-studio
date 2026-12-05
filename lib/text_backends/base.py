@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ValidationError
 
@@ -161,6 +162,12 @@ class TextTaskType(StrEnum):
     SCRIPT = "script"
     OVERVIEW = "overview"
     STYLE_ANALYSIS = "style"
+    REWRITE = "rewrite"
+    EPISODE_PLAN = "episode_plan"
+    DIRECTOR = "director"
+    STORYBOARD = "storyboard"
+    ASSET_DESCRIPTION = "asset_description"
+    PASSAGE = "passage"
 
 
 class TextTaskTier(StrEnum):
@@ -180,6 +187,12 @@ TEXT_TASK_TIERS: dict[TextTaskType, TextTaskTier] = {
     TextTaskType.SCRIPT: TextTaskTier.COMPLEX,
     TextTaskType.OVERVIEW: TextTaskTier.SIMPLE,
     TextTaskType.STYLE_ANALYSIS: TextTaskTier.SIMPLE,
+    TextTaskType.REWRITE: TextTaskTier.COMPLEX,
+    TextTaskType.EPISODE_PLAN: TextTaskTier.COMPLEX,
+    TextTaskType.DIRECTOR: TextTaskTier.COMPLEX,
+    TextTaskType.STORYBOARD: TextTaskTier.COMPLEX,
+    TextTaskType.ASSET_DESCRIPTION: TextTaskTier.COMPLEX,
+    TextTaskType.PASSAGE: TextTaskTier.SIMPLE,
 }
 
 if _missing := set(TextTaskType) - set(TEXT_TASK_TIERS):
@@ -197,6 +210,10 @@ class ImageInput:
     url: str | None = None
 
 
+type TextActivityStage = Literal["research", "planning", "search", "read", "connecting", "thinking", "finalOnly"]
+type TextActivitySink = Callable[[TextActivityStage, str], None]
+
+
 @dataclass
 class TextGenerationRequest:
     """通用文本生成请求。各 Backend 忽略不支持的字段。"""
@@ -206,6 +223,15 @@ class TextGenerationRequest:
     images: list[ImageInput] | None = None
     system_prompt: str | None = None
     max_output_tokens: int | None = None
+    thinking: str | None = None
+    reasoning_effort: str | None = None
+    search_mode: str = "off"
+    search_strength: str = "standard"
+    on_activity: TextActivitySink | None = field(default=None, repr=False, compare=False)
+
+    def report_activity(self, stage: TextActivityStage, detail: str = "") -> None:
+        if self.on_activity is not None:
+            self.on_activity(stage, detail)
 
 
 @dataclass
@@ -217,6 +243,8 @@ class TextGenerationResult:
     model: str
     input_tokens: int | None = None
     output_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    search_evidence: dict | None = None
 
 
 def merge_billed_tokens(kept: int | None, discarded: int | None) -> int | None:
@@ -343,3 +371,14 @@ class TextBackend(Protocol):
     def capabilities(self) -> set[TextCapability]: ...
 
     async def generate(self, request: TextGenerationRequest) -> TextGenerationResult: ...
+
+
+@runtime_checkable
+class StreamingTextBackend(Protocol):
+    async def generate_stream(
+        self,
+        request: TextGenerationRequest,
+        on_chunk: Callable[[str], Awaitable[None]] | None,
+        *,
+        on_request: Callable[[TextGenerationRequest], None] | None = None,
+    ) -> TextGenerationResult: ...

@@ -32,7 +32,7 @@ export function ProjectCard({ project, openLabel, onOpen, disabled, actions, hea
       <span>{setupText(project.type, { defaultValue: project.type })} · {setupText(project.targetPlatform, { defaultValue: project.targetPlatform })}</span>
     </div>
     <Heading className="xj-project-card-title" title={project.name}>{project.name}</Heading>
-    <p className="xj-project-card-id" title={project.id}>{project.id} · {t("version", { version: project.version })}</p>
+    <p className="xj-project-card-id">{t("version", { version: project.version })}</p>
     <footer className="xj-project-card-footer">
       <time dateTime={project.updatedAt}>{new Date(project.updatedAt).toLocaleString(i18n.resolvedLanguage)}</time>
       <div className="xj-project-card-actions"><button type="button" className="xj-project-card-open" disabled={disabled} onClick={onOpen}>{openLabel}<ArrowRight size={14} aria-hidden="true" /></button>{actions}</div>

@@ -22,6 +22,7 @@ import type {
   Utterance,
 } from "@/types";
 import { AD_SECTION_VALUES } from "@/types";
+import { SuggestionCombobox } from "@/components/ui/SuggestionCombobox";
 import { ImagePromptEditor } from "./ImagePromptEditor";
 import { VideoPromptEditor } from "./VideoPromptEditor";
 import { DialogueListEditor } from "./DialogueListEditor";
@@ -283,6 +284,7 @@ function DurationPill({
         }}
         disabled={locked}
         aria-disabled={locked || undefined}
+        aria-expanded={open}
         title={
           busy
             ? t("duration_locked_generating")
@@ -290,8 +292,8 @@ function DurationPill({
               ? t("duration_no_options")
               : undefined
         }
-        className={`${baseClass} transition-colors disabled:cursor-not-allowed disabled:opacity-60`}
-        style={baseStyle}
+        className={`xj-dropdown-trigger border ${baseClass} transition-colors disabled:opacity-60`}
+        style={isIncompatible ? baseStyle : undefined}
       >
         <span style={{ color: "var(--color-text-4)" }}>⏱</span>
         <span className="num">
@@ -302,6 +304,7 @@ function DurationPill({
             ⚠
           </span>
         )}
+        <ChevronDown size={12} aria-hidden="true" className={open ? "rotate-180" : undefined} />
       </button>
       <Popover
         open={open}
@@ -310,15 +313,8 @@ function DurationPill({
         width="w-auto"
         align="start"
         sideOffset={6}
-        backgroundColor="oklch(0.21 0.012 265 / 0.98)"
-        className="rounded-lg p-2"
-        style={{
-          border: "1px solid var(--color-hairline)",
-          boxShadow:
-            "0 24px 60px -20px oklch(0 0 0 / 0.7), 0 0 0 1px var(--color-hairline-soft)",
-          backdropFilter: "blur(12px)",
-          WebkitBackdropFilter: "blur(12px)",
-        }}
+        backgroundColor="var(--xj-dropdown-surface)"
+        className="xj-dropdown-panel p-2"
       >
         {useSlider ? (
           <div className="flex items-center gap-2 px-1 py-1">
@@ -379,24 +375,10 @@ function DurationPill({
                     void onUpdatePrompt(segmentId, "duration_seconds", d);
                     setOpen(false);
                   }}
-                  className="num rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors focus-ring"
-                  style={
-                    checked
-                      ? {
-                          background:
-                            "linear-gradient(180deg, var(--color-accent-2), var(--color-accent))",
-                          color: "oklch(0.14 0 0)",
-                          boxShadow:
-                            "inset 0 1px 0 oklch(1 0 0 / 0.25), 0 2px 6px -2px var(--color-accent-glow)",
-                        }
-                      : {
-                          background: "oklch(0.22 0.011 265 / 0.5)",
-                          color: "var(--color-text-2)",
-                          border: "1px solid var(--color-hairline-soft)",
-                        }
-                  }
+                  className="xj-dropdown-option num inline-flex items-center gap-1.5 border border-hairline-soft px-2.5 py-1 text-[11.5px] font-medium transition-colors"
                 >
                   {t("duration_seconds_value_text", { value: d })}
+                  {checked && <Check size={12} aria-hidden="true" />}
                 </button>
               );
             })}
@@ -654,22 +636,23 @@ export function ShotDetail({
             >
               {t("detail_section_shot_section")}
             </label>
-            <input
+            {refsReadOnly ? <input
               id={`shot-section-${segmentId}`}
               type="text"
-              list={`shot-section-options-${segmentId}`}
               value={draft.section ?? ""}
-              onChange={(e) => setDraft((d) => ({ ...d, section: e.target.value }))}
-              readOnly={refsReadOnly}
+              readOnly
               placeholder={t("detail_shot_section_placeholder")}
               className="prompt-ta"
               style={{ minHeight: 0 }}
-            />
-            <datalist id={`shot-section-options-${segmentId}`}>
-              {AD_SECTION_VALUES.map((v) => (
-                <option key={v} value={v} />
-              ))}
-            </datalist>
+            /> : <SuggestionCombobox
+              id={`shot-section-${segmentId}`}
+              value={draft.section ?? ""}
+              options={AD_SECTION_VALUES}
+              onChange={section => setDraft(d => ({ ...d, section }))}
+              placeholder={t("detail_shot_section_placeholder")}
+              inputClassName="prompt-ta"
+              inputStyle={{ minHeight: 0, paddingInlineEnd: "2rem" }}
+            />}
           </div>
 
           <div>

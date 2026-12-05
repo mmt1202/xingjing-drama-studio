@@ -1,3 +1,5 @@
+import { AiActionSettings } from "@/xingjing_ai/AiActionSettings";
+import { useAiSettings } from "@/xingjing_ai/use-ai-settings";
 import { useState, useRef, useCallback, useEffect, useId } from "react";
 import { voidCall, voidPromise } from "@/utils/async";
 import { Bot, Send, Square, Plus, ChevronDown, Trash2, MessageSquare, PanelRightClose, Paperclip, X } from "lucide-react";
@@ -7,9 +9,12 @@ import { ImageLightbox } from "@/components/ui/ImageLightbox";
 import { useAssistantStore } from "@/stores/assistant-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { useAppStore } from "@/stores/app-store";
+import { useAuthStore } from "@/stores/auth-store";
+import { authenticatedFetch } from "@/utils/auth";
+import type { SessionContext } from "@/xingjing_identity/api";
 import { useAssistantSession } from "@/hooks/useAssistantSession";
 import type { AttachedImage } from "@/hooks/useAssistantSession";
-import { GlassPopover } from "@/components/ui/GlassPopover";
+import { Popover } from "@/components/ui/Popover";
 import { ContextBanner } from "./ContextBanner";
 import { PendingQuestionWizard } from "./PendingQuestionWizard";
 import { SlashCommandMenu } from "./SlashCommandMenu";
@@ -58,16 +63,7 @@ function SessionSelector({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
-        className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] transition-colors focus-ring"
-        style={{ color: "var(--color-text-3)" }}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.background = "oklch(0.26 0.012 265 / 0.6)";
-          e.currentTarget.style.color = "var(--color-text)";
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.background = "transparent";
-          e.currentTarget.style.color = "var(--color-text-3)";
-        }}
+        className="xj-dropdown-trigger flex items-center gap-1 border px-1.5 py-0.5 text-[11.5px] transition-colors"
         title={t("switch_session")}
       >
         <MessageSquare className="h-3 w-3" />
@@ -76,42 +72,30 @@ function SessionSelector({
       </button>
 
       {sessions.length > 0 && (
-        <GlassPopover
+        <Popover
           open={open}
           onClose={() => setOpen(false)}
           anchorRef={dropdownRef}
           sideOffset={4}
           width="w-64"
           layer="assistantLocalPopover"
-          showHairline={false}
+          className="xj-dropdown-panel"
+          backgroundColor="var(--xj-dropdown-surface)"
         >
-          <div id={listboxId} role="menu" className="max-h-60 overflow-y-auto py-1">
+          <div id={listboxId} role="menu" className="max-h-60 overflow-y-auto p-1">
             {sessions.map((session) => {
               const isActive = session.id === currentSessionId;
               const title = session.title || formatTime(session.created_at, t);
               return (
                 <div
                   key={session.id}
-                  className="group flex items-center gap-2 px-3 py-2 text-[12.5px] transition-colors"
-                  style={
-                    isActive
-                      ? {
-                          background: "var(--color-accent-dim)",
-                          color: "var(--color-accent-2)",
-                        }
-                      : { color: "var(--color-text-2)" }
-                  }
-                  onMouseEnter={(e) => {
-                    if (!isActive)
-                      e.currentTarget.style.background = "oklch(0.26 0.012 265 / 0.5)";
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isActive) e.currentTarget.style.background = "transparent";
-                  }}
+                  className="xj-dropdown-option group flex items-center gap-2 px-3 py-2 text-[12.5px] transition-colors"
+                  data-selected={isActive || undefined}
                 >
                   <button
                     type="button"
                     role="menuitem"
+                    aria-current={isActive || undefined}
                     onClick={() => { onSwitch(session.id); setOpen(false); }}
                     className="flex flex-1 items-center gap-2 truncate text-left"
                   >
@@ -139,7 +123,7 @@ function SessionSelector({
               );
             })}
           </div>
-        </GlassPopover>
+        </Popover>
       )}
     </div>
   );
@@ -169,6 +153,38 @@ function formatTime(isoStr: string | undefined, t: TFunction): string {
 // AgentCopilot — 主面板
 // ---------------------------------------------------------------------------
 
+function useCopilotWorkspace(projectName: string | null) {
+  const epoch = useAuthStore(state => state.sessionEpoch);
+  const [refresh, setRefresh] = useState(0);
+  const [result, setResult] = useState<{ key: string; workspaceId?: string; failed?: boolean }>();
+  const key = JSON.stringify([epoch, projectName, refresh]);
+  const platformProject = !!projectName && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(projectName);
+  useEffect(() => {
+    if (!platformProject) return;
+    const abort = new AbortController();
+    void authenticatedFetch("/api/v1/session/context", { signal: abort.signal }).then(async response => {
+      if (response.status === 404) return undefined;
+      if (!response.ok) throw new Error("SESSION_UNAVAILABLE");
+      const body = await response.json() as { data: SessionContext };
+      return body.data.currentWorkspace?.id;
+    }).then(workspaceId => {
+      if (!abort.signal.aborted) setResult({ key, workspaceId });
+    }).catch(() => {
+      if (!abort.signal.aborted) setResult({ key, failed: true });
+    });
+    return () => abort.abort();
+  }, [key, platformProject]);
+  const current = result?.key === key ? result : undefined;
+  const settings = useAiSettings(current?.workspaceId ?? "", projectName);
+  const checkingProject = !!current?.workspaceId && !settings.data && !settings.error;
+  return {
+    workspaceId: settings.error === "PROJECT_NOT_FOUND" ? undefined : current?.workspaceId,
+    loading: (platformProject && !current) || checkingProject,
+    failed: current?.failed,
+    retry: () => setRefresh(value => value + 1),
+  };
+}
+
 export function AgentCopilot() {
   const { t } = useTranslation(["dashboard", "common"]);
   const {
@@ -177,9 +193,10 @@ export function AgentCopilot() {
   } = useAssistantStore();
 
   const { currentProjectName } = useProjectsStore();
+  const aiScope = useCopilotWorkspace(currentProjectName);
   const toggleAssistantPanel = useAppStore((s) => s.toggleAssistantPanel);
-  const { sendMessage, answerQuestion, interrupt, createNewSession, switchSession, deleteSession } =
-    useAssistantSession(currentProjectName);
+  const { sendMessage, answerQuestion, interrupt, createNewSession, switchSession, deleteSession, choice } =
+    useAssistantSession(currentProjectName, aiScope.workspaceId);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -195,7 +212,7 @@ export function AgentCopilot() {
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const allTurns = composeAllTurns(turns, draftTurn);
   const isRunning = sessionStatus === "running";
-  const inputDisabled = Boolean(pendingQuestion) || answeringQuestion || isRunning || sending;
+  const inputDisabled = Boolean(pendingQuestion) || answeringQuestion || isRunning || sending || aiScope.loading || !!aiScope.failed;
   const attachDisabled = inputDisabled || attachedImages.length >= MAX_IMAGES;
   const inputPlaceholder = pendingQuestion
     ? t("answer_above_hint")
@@ -541,6 +558,13 @@ export function AgentCopilot() {
         className="p-3"
         style={{ borderTop: "1px solid var(--color-hairline-soft)" }}
       >
+        {aiScope.loading && <p role="status" className="mb-2 text-xs">{t("common:loading")}</p>}
+        {aiScope.failed && <p role="alert" className="mb-2 flex items-center gap-2 text-xs">{t("assistant_workspace_failed")}
+          <button type="button" className="underline" onClick={aiScope.retry}>{t("common:retry")}</button></p>}
+        {aiScope.workspaceId && currentProjectName && <div className="mb-2">
+          <AiActionSettings scopeKey={choice.key} workspaceId={aiScope.workspaceId} projectId={currentProjectName} kind="assistant" label={t("send_message")}
+            value={choice.value} onChange={choice.setValue} disabled={inputDisabled}/>
+        </div>}
         {/* Thumbnail strip */}
         {attachedImages.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-2">

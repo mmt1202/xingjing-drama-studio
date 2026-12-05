@@ -1,9 +1,12 @@
+import { AiActionSettings } from "@/xingjing_ai/AiActionSettings";
+import { AiScriptCandidates } from "@/xingjing_ai/AiSettings";
+import { ScriptEpisodeStudio } from "./ScriptEpisodeStudio";
 import { useEffect, useState } from "react";
 import { useScriptTranslation } from "./script-i18n";
 import {
   AiLimitNotice, NextStep, ScriptPageFrame, TextPreview, ValidationSummary, aiCharacterLimit, characterCount,
   completeScript, contentOf, currentVersion, scriptButton, scriptField, scriptPanel, scriptPrimary,
-  useScriptMutation, type ScriptFrameContext, type ScriptPageProps,
+  generationReceipt, scriptAiTarget, useScriptAiAction, useScriptMutation, type ScriptFrameContext, type ScriptPageProps,
 } from "./script-workflow";
 import { MutationFeedback, VersionText } from "./script-views";
 import { AiReadinessNotice, ManualScriptFormat } from "./ScriptExperience";
@@ -15,6 +18,10 @@ function DiscardInput({ disabled, uncertain, onDiscard }: { disabled: boolean; u
 }
 
 export function OriginalSourcePage(props: ScriptPageProps) {
+  if (props.episodesApi) return <ScriptEpisodeStudio {...props} />;
+  return <OriginalSourcePageLegacy {...props} />;
+}
+function OriginalSourcePageLegacy(props: ScriptPageProps) {
   const [blocked, setBlocked] = useState(false);
   return <ScriptPageFrame {...props} page="source" blocked={blocked}>{(frame) => <SourceEditor key={frame.script!.id} {...props} frame={frame} onBlocked={setBlocked} />}</ScriptPageFrame>;
 }
@@ -50,16 +57,32 @@ export function AiRewritePage(props: ScriptPageProps) {
   const [blocked, setBlocked] = useState(false);
   return <ScriptPageFrame {...props} page="rewrite" blocked={blocked}>{(frame) => <RewriteEditor key={frame.script!.id} {...props} frame={frame} onBlocked={setBlocked} />}</ScriptPageFrame>;
 }
-function RewriteEditor({ api, projectId, frame, onBlocked }: ScriptPageProps & { frame: ScriptFrameContext; onBlocked: (value: boolean) => void }) {
+function RewriteEditor({ api, projectId, frame, episodeNumber, onBlocked }: ScriptPageProps & { frame: ScriptFrameContext; onBlocked: (value: boolean) => void }) {
   const { t } = useScriptTranslation(), script = frame.script!, mutation = useScriptMutation();
+  const ai = useScriptAiAction(api, frame.context.workspace.id, projectId, "rewrite", scriptAiTarget(script.id, episodeNumber));
+  const [candidates, revealCandidates] = useState(0);
   const [draft, setDraft] = useState<{ instruction: string; baseRevision: number }>();
   const instructionLimit = 2000, instructionLength = characterCount(draft?.instruction ?? "");
   const busy = Boolean(mutation.pending), dirty = Boolean(draft?.instruction), mismatch = Boolean(draft && draft.baseRevision !== script.revision);
   const disabled = !frame.canManage || Boolean(script.lockedVersionNumber) || busy || mutation.uncertain;
   useEffect(() => { onBlocked(dirty || busy || mutation.uncertain); return () => onBlocked(false); }, [dirty, busy, mutation.uncertain, onBlocked]);
-  return <section className={scriptPanel}><p className="text-sm leading-7 text-slate-400">{t("rewriteHelp")}</p>{script.lockedVersionNumber ? <p className="mt-4 text-sm text-amber-200">{t("frozenEdit")}</p> : null}<AiReadinessNotice frame={frame} /><AiLimitNotice script={script} /><form className="mt-5 space-y-4" onSubmit={(event) => {
-    event.preventDefault(); if (disabled || !frame.aiReady || mismatch || !draft?.instruction.trim() || instructionLength > instructionLimit || characterCount(contentOf(script)) > aiCharacterLimit(script)) return;
-    const original = draft;
-    void mutation.run(script.id, () => api.scriptAction(projectId, "rewrite", { instruction: original.instruction.trim() }, original.baseRevision, script.id), (document) => { if (!completeScript(document)) throw new Error(t("invalidResponse")); frame.accept(document); setDraft(undefined); });
-  }}><label className="block text-sm">{t("instruction")}<textarea className={scriptField + " min-h-40"} placeholder={t("instructionPlaceholder")} maxLength={4000} value={draft?.instruction ?? ""} disabled={disabled} onChange={(event) => { setDraft((previous) => ({ baseRevision: previous?.baseRevision ?? script.revision, instruction: event.target.value })); mutation.clear(); }} /></label><p className={"text-xs " + (instructionLength > instructionLimit ? "text-amber-200" : "text-slate-500")}>{t("instructionCount", { count: instructionLength, limit: instructionLimit })}</p>{instructionLength > instructionLimit ? <p role="status" className="text-xs text-amber-200">{t("instructionTooLarge", { limit: instructionLimit })}</p> : null}{mismatch ? <div><p className="text-sm text-amber-200">{t("conflictBase", { base: draft?.baseRevision, current: script.revision })}</p><VersionText script={script} /><p className="mt-3 text-xs text-slate-500">{t("rebaseHelp")}</p><button type="button" className={scriptButton + " mt-3"} disabled={disabled} onClick={() => { setDraft((previous) => previous ? { ...previous, baseRevision: script.revision } : previous); mutation.clear(); }}>{t("rebase")}</button></div> : null}<button className={scriptPrimary} disabled={disabled || !frame.aiReady || mismatch || !draft?.instruction.trim() || instructionLength > instructionLimit || characterCount(contentOf(script)) > aiCharacterLimit(script)}>{t(busy ? "rewriting" : "rewriteAction")}</button></form><div className="mt-4"><MutationFeedback mutation={mutation} reload={frame.reload} allowRetry={frame.aiReady || mutation.uncertain} /></div>{dirty || mutation.uncertain ? <DiscardInput disabled={busy} uncertain={mutation.uncertain} onDiscard={() => { setDraft(undefined); mutation.clear(); }} /> : null}<p className="mt-5 text-xs text-slate-500">{t("resultSummary")} · {currentVersion(script)?.changeSummary || "—"}</p><ValidationSummary script={script} /><VersionText script={script} /><NextStep frame={frame} step="script-lab" label="openLab" /><NextStep frame={frame} step="versions" label="openVersions" /></section>;
+  return <section className={scriptPanel}><p className="text-sm leading-7 text-slate-400">{t("rewriteHelp")}</p>{script.lockedVersionNumber ? <p className="mt-4 text-sm text-amber-200">{t("frozenEdit")}</p> : null}<AiReadinessNotice action={ai} /><AiLimitNotice script={script} /><form className="mt-5 space-y-4" onSubmit={(event) => {
+    event.preventDefault(); if (disabled || !ai.aiReady || mismatch || !draft?.instruction.trim() || instructionLength > instructionLimit || characterCount(contentOf(script)) > aiCharacterLimit(script)) return;
+    const original = draft, options = ai.value;
+    void mutation.run(script.id, () => api.scriptAction(projectId, "rewrite", { instruction: original.instruction.trim() }, original.baseRevision, script.id, options), result => {
+      const receipt = generationReceipt(result, script);
+      if (!receipt) throw new Error(t("invalidResponse"));
+      ai.consume(options);
+      frame.accept(receipt.document);
+      setDraft(undefined);
+      if (receipt.candidate) revealCandidates(count => count + 1);
+    });
+  }}><label className="block text-sm">{t("instruction")}<textarea className={scriptField + " min-h-40"} placeholder={t("instructionPlaceholder")} maxLength={4000} value={draft?.instruction ?? ""} disabled={disabled} onChange={(event) => { setDraft((previous) => ({ baseRevision: previous?.baseRevision ?? script.revision, instruction: event.target.value })); mutation.clear(); }} /></label><p className={"text-xs " + (instructionLength > instructionLimit ? "text-amber-200" : "text-slate-500")}>{t("instructionCount", { count: instructionLength, limit: instructionLimit })}</p>{instructionLength > instructionLimit ? <p role="status" className="text-xs text-amber-200">{t("instructionTooLarge", { limit: instructionLimit })}</p> : null}{mismatch ? <div><p className="text-sm text-amber-200">{t("conflictBase", { base: draft?.baseRevision, current: script.revision })}</p><VersionText script={script} /><p className="mt-3 text-xs text-slate-500">{t("rebaseHelp")}</p><button type="button" className={scriptButton + " mt-3"} disabled={disabled} onClick={() => { setDraft((previous) => previous ? { ...previous, baseRevision: script.revision } : previous); mutation.clear(); }}>{t("rebase")}</button></div> : null}
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="submit" className={scriptPrimary} disabled={disabled || !ai.aiReady || mismatch || !draft?.instruction.trim() || instructionLength > instructionLimit || characterCount(contentOf(script)) > aiCharacterLimit(script)}>{t(busy ? "rewriting" : "rewriteAction")}</button>
+      <AiActionSettings {...ai.settings} label={t("rewriteAction")} disabled={disabled}/>
+    </div>
+  </form><div className="mt-4"><MutationFeedback mutation={mutation} reload={frame.reload} allowRetry={ai.aiReady || mutation.uncertain} showSaved={!candidates}/></div>
+    <AiScriptCandidates workspaceId={frame.context.workspace.id} projectId={projectId} scriptId={script.id} kind="rewrite" canAdopt={!disabled && !dirty} reveal={candidates} onAdopt={frame.reload}/>
+    {dirty || mutation.uncertain ? <DiscardInput disabled={busy} uncertain={mutation.uncertain} onDiscard={() => { setDraft(undefined); mutation.clear(); }} /> : null}<p className="mt-5 text-xs text-slate-500">{t("resultSummary")} · {currentVersion(script)?.changeSummary || "—"}</p><ValidationSummary script={script} /><VersionText script={script} /><NextStep frame={frame} step="script-lab" label="openLab" /><NextStep frame={frame} step="versions" label="openVersions" /></section>;
 }

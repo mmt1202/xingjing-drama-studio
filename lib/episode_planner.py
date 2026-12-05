@@ -403,9 +403,9 @@ class EpisodePlanner:
 
     @classmethod
     async def create(cls, project_path: str | Path) -> EpisodePlanner:
-        """异步工厂：按项目配置创建文本后端（与剧本生成同一条 SCRIPT 任务配置链）。"""
+        """异步工厂：按项目的分集规划配置创建文本后端。"""
         project_name = Path(project_path).name
-        generator = await TextGenerator.create(TextTaskType.SCRIPT, project_name)
+        generator = await TextGenerator.create(TextTaskType.EPISODE_PLAN, project_name)
         return cls(project_path, generator)
 
     # ---------------------------------------------------------------- plan

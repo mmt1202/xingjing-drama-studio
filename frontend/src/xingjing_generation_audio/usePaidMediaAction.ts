@@ -33,10 +33,10 @@ export function usePaidMediaAction(
   }, []);
 
   async function execute(operation: PaidAudioOperation) {
-    if (inflight.current || epoch !== getSessionEpoch()) return;
+    if (inflight.current || epoch !== getSessionEpoch()) return false;
     if (!rememberPaidAudioOperation(key, operation)) {
       onFailure(new Error("recoveryUnavailable"));
-      return;
+      return false;
     }
     pending.current = operation;
     setOriginal(operation);
@@ -50,11 +50,12 @@ export function usePaidMediaAction(
     try {
       getTokenForSession(epoch);
       await api.audioAction(projectId, operation.payload, operation.key, operation.version);
-      if (!alive.current || epoch !== getSessionEpoch()) return;
+      if (!alive.current || epoch !== getSessionEpoch()) return false;
       clear();
       onSuccess();
+      return true;
     } catch (error) {
-      if (!alive.current || epoch !== getSessionEpoch()) return;
+      if (!alive.current || epoch !== getSessionEpoch()) return false;
       if (
         error instanceof XingjingApiError &&
         error.detail.status >= 400 &&
@@ -63,18 +64,22 @@ export function usePaidMediaAction(
       )
         clear();
       onFailure(error);
+      return false;
     } finally {
       inflight.current = false;
       if (alive.current && epoch === getSessionEpoch()) setBusy(false);
     }
   }
-  function submit(payload: PaidAudioPayload, version?: number) {
-    if (pending.current || inflight.current) return;
-    void execute({
+  function submitAndWait(payload: PaidAudioPayload, version?: number) {
+    if (pending.current || inflight.current) return Promise.resolve(false);
+    return execute({
       key: createIdempotencyKey(projectId, payload.action, crypto.randomUUID()),
       payload,
       version,
     });
   }
-  return { original, busy, pending, execute, submit };
+  function submit(payload: PaidAudioPayload, version?: number) {
+    void submitAndWait(payload, version);
+  }
+  return { original, busy, pending, execute, submit, submitAndWait };
 }

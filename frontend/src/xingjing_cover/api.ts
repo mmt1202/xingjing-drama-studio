@@ -39,7 +39,7 @@ export function createCoverApi(workspaceId: string, projectId: string, token: st
     }
   }
   return {
-    catalog: (signal) => request("/catalog", { signal }),
+    catalog: (signal, model) => request(model ? `/catalog?${new URLSearchParams({ model })}` : "/catalog", { signal }),
     list: (filters, signal) => request(`?${new URLSearchParams(Object.entries(filters).filter(([, value]) => value !== "").map(([key, value]) => [key, String(value)]))}`, { signal }),
     detail: (id, signal) => request(`/${encodeURIComponent(id)}`, { signal }),
     create: (input) => write("", input),

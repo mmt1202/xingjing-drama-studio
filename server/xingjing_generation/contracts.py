@@ -24,6 +24,22 @@ IdempotencyKey = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 _IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 
 
+def read_expected_quote(value: object) -> tuple[str, int, int | None]:
+    if (
+        not isinstance(value, dict)
+        or not isinstance(value.get("currency"), str)
+        or type(value.get("estimatedMinor")) is not int
+        or value["estimatedMinor"] < 0
+        or "successfulOutputMinor" not in value
+        or (
+            value["successfulOutputMinor"] is not None
+            and (type(value["successfulOutputMinor"]) is not int or value["successfulOutputMinor"] < 0)
+        )
+    ):
+        raise ValueError("GENERATION_QUOTE_INVALID")
+    return value["currency"], value["estimatedMinor"], value["successfulOutputMinor"]
+
+
 class MediaType(StrEnum):
     IMAGE = "image"
     VIDEO = "video"
@@ -107,6 +123,37 @@ class GenerationRequest(BaseModel):
     budget_scope: GenerationBudgetScope | None = None
     requested_provider_id: Identifier | None = None
     requested_model_id: Identifier | None = None
+    ai_options: dict[str, JsonValue] | None = None
+    ai_execution: dict[str, JsonValue] | None = None
+
+    def provider_parameters(self) -> dict[str, JsonValue]:
+        """Keep production provenance on the task, outside the model's drawing or video options."""
+        internal = {
+            "asset_id",
+            "source_version_id",
+            "source_content_sha256",
+            "asset_operation",
+            "cover_plan_id",
+            "storyboard_id",
+            "storyboard_version",
+            "shot_id",
+            "storyboard_creative_trace",
+            "shot_reference_roles",
+            "shot_operation",
+            "canvas_creative_trace",
+            "canvas_review_token",
+            "canvas_draft_hash",
+            "prompt_template_id",
+            "prompt_model_adapter_version",
+            "retry_of_task_id",
+        }
+        if self.media_type == MediaType.IMAGE:
+            internal.update(("duration_ms", "art_direction_hash"))
+        if self.capability in {"character_turnaround", "character_expressions"}:
+            internal.add("items")
+        if self.capability == "character_turnaround" or self.parameters.get("asset_operation") == "reference_image":
+            internal.add("direction")
+        return {key: value for key, value in self.parameters.items() if key not in internal}
 
     @model_validator(mode="after")
     def validate_provider_selection(self) -> GenerationRequest:
@@ -125,7 +172,7 @@ class GenerationRequest(BaseModel):
     @model_serializer(mode="wrap")
     def serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         result = handler(self)
-        for key in ("input_asset_references", "resolved_input_assets", "budget_scope"):
+        for key in ("input_asset_references", "resolved_input_assets", "budget_scope", "ai_options", "ai_execution"):
             if not result.get(key):
                 result.pop(key, None)
         return result
@@ -185,6 +232,8 @@ class GenerationTask(BaseModel):
         creative_fields = {
             "aspect_ratio",
             "duration_ms",
+            "duration_seconds",
+            "generate_audio",
             "duration",
             "width",
             "height",
@@ -196,6 +245,8 @@ class GenerationTask(BaseModel):
             for key, value in self.request.parameters.items()
             if key in creative_fields and isinstance(value, (str, int, float, bool))
         }
+        if self.request.ai_execution:
+            data["aiExecution"] = self.request.ai_execution
         return data
 
     @classmethod

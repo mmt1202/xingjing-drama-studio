@@ -151,13 +151,13 @@ export function createComplianceExportApi({
           }),
         },
       ).then((data) => data.review),
-    submitExport: (scope, outputFormat, signal) =>
+    submitExport: (scope, outputFormat, signal, idempotencyKey) =>
       request<{ delivery: DeliveryRecord }>(
         `${projectPath(scope.projectId)}/exports`,
         {
           method: "POST",
           signal,
-          headers: { "Idempotency-Key": createIdempotencyKey() },
+          headers: { "Idempotency-Key": idempotencyKey ?? createIdempotencyKey() },
           body: JSON.stringify({
             projectVersion: scope.projectVersion,
             target: scope.target,
@@ -185,6 +185,16 @@ export function createComplianceExportApi({
         `${projectPath(projectId)}/exports/${encodeURIComponent(requestId)}/download`,
         signal,
       ),
+    verifyDelivery: async (projectId, requestId, size, signal) => {
+      const headers = new Headers({ Accept: "video/mp4" });
+      const token = await getAccessToken?.();
+      if (token) headers.set("Authorization", "Bearer " + token);
+      const response = await fetcher(baseUrl + projectPath(projectId) + "/exports/" + encodeURIComponent(requestId) + "/download", {
+        method: "HEAD", credentials: "same-origin", cache: "no-store", headers, signal,
+      });
+      return response.ok && response.headers.get("Content-Type")?.split(";")[0] === "video/mp4" &&
+        size > 0 && Number(response.headers.get("Content-Length")) === size;
+    },
     runComplianceCheck: (scope, signal) =>
       request<{ assessment: Readonly<Record<string, unknown>> }>(
         `${projectPath(scope.projectId)}/compliance/actions`,

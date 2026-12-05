@@ -197,6 +197,7 @@ updates:
       app-core:
         patterns:
           - "wouter"
+          - "client-zip"
           - "zustand"
           - "@headlessui/react"
         update-types:
@@ -212,6 +213,26 @@ updates:
       all-other:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Java platform dependencies
+  - package-ecosystem: "gradle"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      spring:
+        patterns:
+          - "org.springframework.boot:*"
+          - "org.springframework:*"
         update-types:
           - "minor"
           - "patch"

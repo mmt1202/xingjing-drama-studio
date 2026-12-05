@@ -25,6 +25,8 @@ import {
 } from "./contracts";
 import type { AudioClient, GenerationAudioWorkspaceProps } from "./GenerationAudioWorkspace";
 import { useStudioText } from "./studio-i18n";
+import { useEpisodeMediaText } from "@/xingjing_postproduction/episode-media-i18n";
+import { EpisodeCueCut, type CueProduction } from "./EpisodeCueCut";
 import {
   downloadSrt,
   editLine,
@@ -44,9 +46,12 @@ interface EditorProps extends Pick<
   api: AudioClient;
   medium: StudioMedium;
   track?: StudioTrack;
+  linkedTrackId?: string;
+  linkedVersionId?: string;
   canManage: boolean;
   canUpload: boolean;
   initialKind: AudioTrackKind;
+  cueProduction?: CueProduction;
   onSaved: (track: StudioTrack, version: TrackVersion) => void;
   onDirty: (dirty: boolean) => void;
   onBusy: (busy: boolean) => void;
@@ -95,32 +100,47 @@ export function StudioTrackEditor(props: EditorProps) {
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const { api, projectId, medium } = props;
-  const trackId = props.track?.id ?? recoveryId;
+  const trackId = props.track?.id ?? recoveryId ?? props.linkedTrackId;
+  const linkedVersionId = props.linkedVersionId;
+  const linkedEpisode = props.linkedTrackId ? props.episode?.number : undefined;
   const track = history?.track ?? props.track;
   useEffect(() => {
     if (!trackId) return;
     const abort = new AbortController();
     void Promise.all([
       api.trackVersions(projectId, medium, trackId, abort.signal),
-      api.audioTracks(projectId, { media: medium, q: trackId, limit: 1 }, abort.signal),
+      api.audioTracks(projectId, { media: medium, q: trackId, episodeId: linkedEpisode, limit: 1 }, abort.signal),
     ])
-      .then(([result, list]) => {
+      .then(async ([result, list]) => {
         if (abort.signal.aborted) return;
         const fresh = [...list.data.audioTracks, ...list.data.subtitleTracks].find(
           (row) => row.id === trackId,
         );
-        if (!fresh) throw new Error("missing");
+        if (!fresh || (linkedEpisode && fresh.episode_number !== linkedEpisode)) throw new Error("missing");
+        const versions = [...result.data.versions];
+        const total = result.meta.total ?? versions.length;
+        if (linkedVersionId) {
+          while (!versions.some(item => item.id === linkedVersionId) && versions.length < total) {
+            const page = await api.trackVersions(projectId, medium, trackId, abort.signal, versions.length);
+            if (abort.signal.aborted) return;
+            if (!page.data.versions.length) break;
+            versions.push(...page.data.versions);
+          }
+          const chosen = versions.find(item => item.id === linkedVersionId);
+          if (!chosen) throw new Error("missing");
+          setRevision(chosen.revision);
+        }
         setHistory({
-          versions: result.data.versions,
+          versions,
           track: fresh,
-          total: result.meta.total ?? result.data.versions.length,
+          total,
         });
       })
       .catch(() => {
         if (!abort.signal.aborted) setFailed(true);
       });
     return () => abort.abort();
-  }, [api, projectId, medium, trackId, refresh]);
+  }, [api, projectId, medium, trackId, linkedVersionId, linkedEpisode, refresh]);
   function reload(id?: string) {
     if (id) setRecoveryId(id);
     setDirty(false);
@@ -246,12 +266,15 @@ function TrackForm({
   canUpload,
   canManage,
   shotsApi,
+  cueProduction,
   onSaved,
   onDirty,
   onBusy,
   onReload,
 }: EditorProps & { version?: TrackVersion; onReload: (id?: string) => void }) {
   const { t, i18n } = useStudioText();
+  const { t: mediaText } = useEpisodeMediaText();
+  const [manual, setManual] = useState(false);
   const sub = medium === "subtitle";
   const [kind, setKind] = useState<AudioTrackKind>(
     track && "track_kind" in track ? track.track_kind : initialKind,
@@ -472,10 +495,18 @@ function TrackForm({
   );
   const initial = !editing && !track;
   const Icon = sub ? Captions : AudioLines;
+  const shotCut = sub && workspaceId && episode && shotsApi && (!track || episode.number === track.episode_number);
   return (
     <div className="as-form">
+      {shotCut && <>
+        <EpisodeCueCut api={api} shotsApi={shotsApi} projectId={projectId} workspaceId={workspaceId} episode={episode.number}
+          language={lang} version={version} rows={rows} production={canManage ? cueProduction : undefined} dirty={dirty}
+          writable={canManage && !busy && !conflict} canSave={canManage && !busy && !conflict} onSave={() => void save()}
+          changeRows={(items,length) => { change(); setEditing(true); setRows(items); setDuration(Math.max(length,duration)); }} />
+        <button className="as-button as-small" aria-expanded={manual} onClick={() => setManual(!manual)}><ChevronDown size={14}/>{mediaText("metadata")}</button>
+      </>}
       {!sub && filePicker}
-      {initial ? (
+      {(!shotCut || manual) && (initial ? (
         <div className="as-start">
           <div className="as-symbol">
             <Icon size={26} />
@@ -719,7 +750,7 @@ function TrackForm({
             )}
           </div>
         </>
-      )}
+      ))}
       {notice && (
         <div className="as-notice" role="alert">
           {notice}

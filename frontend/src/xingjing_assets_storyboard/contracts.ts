@@ -1,4 +1,8 @@
-import type { GenerationService } from "@/xingjing_generation_center/services";
+import type { GenerationQuote, GenerationService } from "@/xingjing_generation_center/services";
+import type { CreatorTaskInfo } from "@/xingjing_generation_center/contracts";
+import type { ProductionTrace } from "@/xingjing_creative_assistant/api";
+import type { AiOptions } from "@/xingjing_ai/overrides";
+import type { CreationStep } from "@/xingjing_ai/creation-progress";
 
 export type Locale = "zh" | "en" | "vi";
 
@@ -128,6 +132,62 @@ export interface RightsRecord {
   readonly status: RightsStatus;
 }
 
+export type ProductionStep = "profile" | "reference" | "turnaround";
+export interface LibraryImageProgress { state: string; taskId?: string; source: string; updatedAt?: string; outputId?: string | null; outputIds?: readonly string[]; hasOutput?: boolean }
+export interface LibraryProduction {
+  reference?: LibraryImageProgress;
+  turnaround?: LibraryImageProgress;
+  expression?: LibraryImageProgress;
+  order?: { state: "active" | "done" | "failed"; step: ProductionStep; reason?: string | null; failedAt?: string } | null;
+}
+export interface ImageNeedShot {
+  id: string;
+  number: string;
+  version?: number;
+  sourceName?: string;
+  reason?: "permission" | "unavailable" | "changed" | "conflict";
+}
+export interface EpisodeImageNeed {
+  id: string;
+  name: string;
+  type: Exclude<AssetType, "voice">;
+  priority: "cast" | "location" | "closeUp" | "recurring" | "optional";
+  ready: ImageNeedShot[];
+  missing: ImageNeedShot[];
+  attention: ImageNeedShot[];
+  reuseOptions?: readonly EpisodeImageReuseOption[];
+}
+export interface EpisodeImageReuseOption {
+  id: string;
+  name: string;
+  description: string;
+  profileVersionId: string;
+  version: number;
+  outputId: string;
+  sourceProject: string;
+  match: "sameName" | "alias";
+}
+export interface EpisodeImageNeeds {
+  board: { id: string; version: number } | null;
+  shots: number;
+  remaining: number;
+  items: EpisodeImageNeed[];
+}
+export interface ProductionRequest {
+  runId: string; steps: ProductionStep[]; style: string; sources: Record<string, string>; redraw?: boolean;
+  stepAiOptions?: Partial<Record<ProductionStep, Readonly<Partial<AiOptions>>>>;
+  stepQuotes?: Partial<Record<"reference" | "turnaround", GenerationQuote>>;
+}
+
+export const characterArtworkKinds = ["image_generation", "character_turnaround", "character_expressions"] as const;
+export type CharacterArtworkKind = typeof characterArtworkKinds[number];
+export interface AdoptedArtwork {
+  readonly generatedAssetId: string;
+  readonly versionId?: string;
+  readonly versionNo?: number;
+  readonly creatorDirection?: string;
+}
+
 export interface AssetItem {
   readonly id: string;
   readonly projectId?: string;
@@ -144,9 +204,12 @@ export interface AssetItem {
   readonly thumbnailUrl?: string;
   readonly description?: string;
   readonly metadata: Readonly<Record<string, unknown>>;
+  readonly creativeSource?: { readonly scriptExcerpt?: string; readonly projectStyle?: string; readonly referenceDirection?: string };
   readonly versions: readonly AssetVersion[];
+  readonly adoptedArtwork?: Readonly<Partial<Record<CharacterArtworkKind, AdoptedArtwork>>>;
   readonly rights?: RightsRecord;
   readonly affectedShotIds?: readonly string[];
+  readonly jointSpeech?: readonly { name: string; assetId?: string }[];
 }
 
 export interface PromptVersion {
@@ -165,6 +228,7 @@ export interface StoryboardCandidate {
   readonly mediaUrl?: string;
   readonly thumbnailUrl?: string;
   readonly selected: boolean;
+  readonly mediaType?: "image" | "video";
   readonly status: WorkStatus;
 }
 
@@ -189,8 +253,29 @@ export interface QualityIssue {
   readonly recoveryAction?: string;
 }
 
+export interface ShotSourceAnchor {
+  readonly heading?: { readonly text: string; readonly start: number };
+  readonly sceneId: string;
+  readonly sceneTitle: string;
+  readonly paragraphId: string;
+  readonly kind: "action" | "dialogue" | "narration";
+  readonly text: string;
+  readonly start: number;
+  readonly end: number;
+}
+
 export interface ShotItem {
   readonly id: string;
+  readonly referenceClips?: readonly { referenceId: string; fileName: string; startMs: number; endMs: number; sound: string }[];
+  readonly productionDirections?: {
+    readonly audience: string;
+    readonly evidence?: readonly { paragraphId: string; quote: string; visibleCue: string }[];
+    readonly references: readonly { assetId: string; purpose: string }[];
+    readonly image: string;
+    readonly video: string;
+    readonly audio: string;
+  };
+  readonly sourceAnchors?: readonly ShotSourceAnchor[];
   readonly sourceContext?: {
     readonly scriptVersionId: string;
     readonly scriptContentDigest: string;
@@ -200,7 +285,9 @@ export interface ShotItem {
     readonly directorProfileDigest: string;
   } | null;
   readonly generationSubmissionPending?: boolean;
+  readonly generationPendingReplaceable?: boolean;
   readonly generationPendingMediaType?: "image" | "video";
+  readonly generationPendingReviewToken?: string;
   readonly storyboardId: string;
   readonly episodeId?: string;
   readonly shotNo: string;
@@ -223,6 +310,18 @@ export interface ShotItem {
     readonly name: string;
   }[];
   readonly generationStatus?: WorkStatus;
+  readonly generationMediaType?: "image" | "video";
+  readonly generationOutputCount?: number;
+  readonly generatedCandidates?: readonly {
+    readonly id: string;
+    readonly taskId: string;
+    readonly mediaType: "image" | "video";
+    readonly mediaUrl: string;
+    readonly source?: "manual";
+    readonly fileName?: string;
+  }[];
+  readonly generationHistoryUnavailable?: boolean;
+  readonly generationPreviewUrl?: string;
   readonly generationTaskId?: string;
   readonly generationFailure?: string;
   readonly generationCurrency?: string;
@@ -267,9 +366,17 @@ export interface ExtractionHistory {
 }
 
 export interface TaskReceipt {
+  readonly creatorImport?: { fileName: string; actorId: string; sourceId?: string | null; importedAt: string };
   readonly taskId: string;
+  readonly productionTrace?: ProductionTrace;
   readonly capability?: string;
   readonly sourceVersionId?: string;
+  readonly creator?: Pick<CreatorTaskInfo, "state" | "kind" | "sourceAssetId">;
+  readonly submittedPrompt?: string;
+  readonly submissionKey?: string;
+  readonly nativeStage?: string;
+  readonly queuePosition?: number;
+  readonly detailUnavailable?: boolean;
   readonly executionUnconfirmed?: boolean;
   readonly waitingStopped?: boolean;
   readonly projectId?: string;
@@ -325,11 +432,26 @@ export interface AssetProfileDraft {
   readonly fields: Readonly<Record<string, string>>;
   readonly usedScript: boolean;
   readonly assetVersion: number;
+  readonly reply?: string;
+  readonly excerpt?: string;
+  readonly referenceNames?: readonly string[];
+}
+
+export type AssetDraftEvent =
+  | { readonly type: "activity"; readonly step: CreationStep }
+  | { readonly type: "sources"; readonly usedScript: boolean; readonly excerpt?: string }
+  | { readonly type: "writing" }
+  | { readonly type: "reply"; readonly text: string }
+  | { readonly type: "field"; readonly key: string; readonly text: string };
+
+export interface AssetDraftSettings {
+  readonly locale: string;
+  readonly aiOptions: Readonly<Partial<AiOptions>>;
 }
 
 export interface CharacterArtwork {
   readonly id: string;
-  readonly capability: "image_generation" | "character_turnaround" | "character_expressions";
+  readonly capability: CharacterArtworkKind;
   readonly created_at: string;
   readonly views: readonly string[];
   readonly direction: string;
@@ -354,7 +476,9 @@ export interface ShotActionResult {
 
 export type AssetAction =
   | "draftAssetProfile"
+  | "recoverAssetProfile"
   | "draftTurnaroundPlan"
+  | "recoverTurnaroundPlan"
   | "extractAssets"
   | "createAsset"
   | "updateAsset"
@@ -396,6 +520,7 @@ export type ShotAction =
 
 export interface ActionInput<TAction extends string> {
   readonly action: TAction;
+  readonly aiOptions?: Readonly<Partial<AiOptions>>;
   readonly idempotencyKey?: string;
   readonly targetId?: string;
   readonly version?: number;
@@ -410,6 +535,7 @@ export interface AssetListQuery extends PageQuery {
 }
 
 export interface ShotListQuery extends PageQuery {
+  readonly omitHistory?: boolean;
   readonly browseStoryboard?: boolean;
   readonly storyboardId?: string;
   readonly includeQualityPolicy?: boolean;
@@ -446,8 +572,17 @@ export interface SmartStoryboardInputs {
   selected: SmartEpisodeInputs | null;
 }
 
+export interface DirectionChoices { world: string; look: string; notes: string }
+export interface ProjectArtDirection { style: string; design?: DirectionChoices | null; canGenerate: boolean }
+
 export interface AssetsStoryboardPort {
-  getCharacterArtworks?(scope: WorkspaceProjectScope, assetId: string, offset: number, limit: number, signal?: AbortSignal): Promise<CharacterArtworkPage>;
+  getReferenceImpact?(scope: WorkspaceProjectScope, assetId: string, signal: AbortSignal): Promise<import("./reference-impact").ReferenceImpact>;
+  readArtStyle?(scope: WorkspaceProjectScope, signal?: AbortSignal): Promise<ProjectArtDirection>;
+  saveArtStyle?(scope: WorkspaceProjectScope, previous: string, style: string, design: DirectionChoices): Promise<ProjectArtDirection>;
+  getLibraryProduction?(scope: WorkspaceProjectScope, ids: string[], signal?: AbortSignal): Promise<Record<string, LibraryProduction>>;
+  readEpisodeImageNeeds?(scope: WorkspaceProjectScope, signal: AbortSignal): Promise<EpisodeImageNeeds>;
+  startLibraryProduction?(scope: WorkspaceProjectScope, input: ProductionRequest): Promise<{ accepted: number; skipped: number }>;
+  getCharacterArtworks?(scope: WorkspaceProjectScope, assetId: string, offset: number, limit: number, signal?: AbortSignal, capability?: CharacterArtworkKind): Promise<CharacterArtworkPage>;
   getSmartInputs?(scope: WorkspaceProjectScope, signal?: AbortSignal): Promise<SmartStoryboardInputs>;
   getFrozenScriptSources?(scope: WorkspaceProjectScope, signal?: AbortSignal): Promise<FrozenScriptSources>;
   getExtractionHistory?(scope: WorkspaceProjectScope, version: string, operationId?: string, signal?: AbortSignal): Promise<ExtractionHistory>;
@@ -499,16 +634,17 @@ export interface AssetsStoryboardPort {
   ): Promise<void>;
   assetAction(
     scope: WorkspaceProjectScope,
-    input: ActionInput<AssetAction>,
+    input: ActionInput<AssetAction> & { readonly draftSettings?: AssetDraftSettings },
     signal?: AbortSignal,
+    onDraftEvent?: (event: AssetDraftEvent) => void,
   ): Promise<AssetActionResult>;
-  getGenerationServices?(scope: WorkspaceProjectScope, capabilities: readonly string[], signal?: AbortSignal, mediaType?: "image" | "video"): Promise<readonly GenerationService[]>;
+  getGenerationServices?(scope: WorkspaceProjectScope, capabilities: readonly string[], signal?: AbortSignal, mediaType?: "image" | "video", model?: string): Promise<readonly GenerationService[]>;
   readonly getGenerationCreditBalance?: (workspaceId: string, signal: AbortSignal) => Promise<GenerationCreditBalance | null>;
   getLatestCharacterImage?(scope: WorkspaceProjectScope, assetId: string, signal?: AbortSignal): Promise<TaskReceipt | null>;
   getAssetGenerationReceipt?(scope: WorkspaceProjectScope, assetId: string, sourceVersionId: string, idempotencyKey: string, signal?: AbortSignal): Promise<TaskReceipt | null>;
   getGenerationTask(
     scope: WorkspaceProjectScope,
-    task: TaskReceipt,
+    task: Pick<TaskReceipt, "taskId"> & Partial<TaskReceipt>,
     signal?: AbortSignal,
   ): Promise<TaskReceipt>;
   downloadRightsEvidence?(scope: WorkspaceProjectScope, asset: AssetItem, recordId: string, signal?: AbortSignal): Promise<Blob>;

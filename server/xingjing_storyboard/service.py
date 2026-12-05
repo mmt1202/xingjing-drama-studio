@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
+from .directions import ShotDirections
 from .errors import (
     ContractViolation,
     FrozenStoryboardViolation,
@@ -25,7 +26,9 @@ from .models import (
     FrozenStoryboard,
     GenerationStatus,
     Shot,
+    ShotContinuityChange,
     ShotReplacement,
+    ShotSourceAnchor,
     Storyboard,
     StoryboardSourceContext,
     StoryboardStatus,
@@ -41,6 +44,7 @@ from .ports import (
     StoryboardScope,
 )
 from .quality import QualityEvaluator, QualityPolicy
+from .reference_clips import ReferenceClip
 
 VIEW_PERMISSION = "shot.view"
 MANAGE_PERMISSION = "shot.manage"
@@ -78,6 +82,10 @@ class ShotDraft:
     model_strategy: str | None = None
     cost_tier: str | None = None
     asset_references: tuple[AssetReference, ...] = ()
+    source_anchors: tuple[ShotSourceAnchor, ...] = ()
+    continuity_changes: tuple[ShotContinuityChange, ...] = ()
+    production_directions: ShotDirections | None = None
+    reference_clips: tuple[ReferenceClip, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -90,6 +98,22 @@ class ShotDraft:
             "model_strategy": self.model_strategy,
             "cost_tier": self.cost_tier,
             "asset_references": [item.to_dict() for item in self.asset_references],
+            **(
+                {"reference_clips": [clip.model_dump() for clip in self.reference_clips]}
+                if self.reference_clips
+                else {}
+            ),
+            **(
+                {"production_directions": self.production_directions.model_dump(mode="json")}
+                if self.production_directions
+                else {}
+            ),
+            **({"source_anchors": [anchor.to_dict() for anchor in self.source_anchors]} if self.source_anchors else {}),
+            **(
+                {"continuity_changes": [change.to_dict() for change in self.continuity_changes]}
+                if self.continuity_changes
+                else {}
+            ),
         }
 
 
@@ -166,13 +190,24 @@ class ShotGenerationPreparation:
     replayed: bool
 
 
-def shot_generation_references(shot: Shot, mode: str) -> tuple[AssetReference, ...]:
+def shot_generation_references(
+    shot: Shot, mode: str, *, has_additional_references: bool = False, selected_asset_ids: Sequence[str] | None = None
+) -> tuple[AssetReference, ...]:
     if mode == "description":
         return ()
     references = shot.asset_references
     if mode == "visual":
+        if selected_asset_ids is not None:
+            linked: dict[str, set[AssetReference]] = {}
+            for ref in references:
+                linked.setdefault(ref.asset_id, set()).add(ref)
+            if any(len(linked.get(key, ())) != 1 for key in selected_asset_ids):
+                raise ContractViolation("GENERATION_INPUT_ASSET_REFERENCE_INVALID")
+            references = tuple(next(iter(linked[key])) for key in selected_asset_ids)
+            if any(ref.kind == AssetKind.VOICE for ref in references):
+                raise ContractViolation("GENERATION_INPUT_ASSET_REFERENCE_INVALID")
         references = tuple(ref for ref in references if ref.kind != AssetKind.VOICE)
-        if not references:
+        if not references and not has_additional_references:
             raise ContractViolation("GENERATION_INPUT_REQUIRED")
     elif mode != "linked":
         raise ContractViolation("GENERATION_INPUT_REFERENCE_MODE_INVALID")
@@ -235,13 +270,69 @@ class StoryboardService:
             context, episode_id, created_shots, source_context, action, idempotency_key, fingerprint
         )
 
+    def append_reference_shots(
+        self,
+        context: AccessContext,
+        storyboard_id: str,
+        episode_id: str,
+        expected_version: int,
+        drafts: Sequence[ShotDraft],
+        idempotency_key: str,
+    ) -> MutationResult:
+        action = "storyboard.reference_shots_added"
+        fingerprint = _fingerprint(
+            {
+                "operation": action,
+                "board": storyboard_id,
+                "episode": episode_id,
+                "version": expected_version,
+                "shots": [draft.to_dict() for draft in drafts],
+            }
+        )
+
+        def append(board: Storyboard) -> tuple[Shot, ...]:
+            if board.episode_id != episode_id:
+                raise ContractViolation("REFERENCE_EPISODE_MISMATCH")
+            used = {shot.shot_number for shot in board.shots}
+            appended: list[Shot] = []
+            number = len(board.shots)
+            for position, draft in enumerate(drafts, len(board.shots) + 1):
+                number += 1
+                while f"R-{number:02d}" in used:
+                    number += 1
+                appended.append(self._shot_from_draft(replace(draft, shot_number=f"R-{number:02d}"), position))
+            return (*board.shots, *appended)
+
+        return self._mutate(
+            context,
+            action=action,
+            storyboard_id=storyboard_id,
+            expected_version=expected_version,
+            idempotency_key=idempotency_key,
+            fingerprint=fingerprint,
+            transform=append,
+        )
+
     def revise_frozen_storyboard(
-        self, context: AccessContext, *, storyboard_id: str, expected_version: int, idempotency_key: str
+        self,
+        context: AccessContext,
+        *,
+        storyboard_id: str,
+        expected_version: int,
+        idempotency_key: str,
+        keep_visuals: bool = False,
     ) -> MutationResult:
         action = "storyboard.revision_created"
         self._authorize(context, MANAGE_PERMISSION, action, storyboard_id)
         self._require_idempotency_key(idempotency_key)
-        fingerprint = _fingerprint({"operation": action, "source": storyboard_id, "version": expected_version})
+        fingerprint = _fingerprint(
+            {
+                "operation": action,
+                "source": storyboard_id,
+                "version": expected_version,
+                **({"keep_visuals": True} if keep_visuals else {}),
+            }
+        )
         replay = self._repository.replay(context.scope, idempotency_key=idempotency_key, fingerprint=fingerprint)
         if replay is not None:
             return MutationResult(replay, True)
@@ -251,17 +342,18 @@ class StoryboardService:
         snapshot = board.frozen_snapshot
         if snapshot is None:
             raise ContractViolation("FROZEN_STORYBOARD_REQUIRED")
-        # Media, tasks and quality findings belong to the original shots.
+        current_shots = {shot.shot_id: shot for shot in board.shots}
+        # An explicit revision may reuse media adopted after the shooting plan was frozen.
         shots = (
             replace(
                 shot,
                 shot_id=self._identifiers.new("shot"),
-                selected_media_id=None,
+                selected_media_id=current_shots[shot.shot_id].selected_media_id if keep_visuals else None,
                 generation_task_id=None,
                 generation_submission=None,
                 generation_status=GenerationStatus.NOT_STARTED,
                 quality_issues=(),
-                replacements=(),
+                replacements=current_shots[shot.shot_id].replacements if keep_visuals else (),
             )
             for shot in snapshot.shots
         )
@@ -377,6 +469,19 @@ class StoryboardService:
                         edit.camera_movement if edit.camera_movement is not None else current.camera_movement
                     ),
                     prompt=edit.prompt if edit.prompt is not None else current.prompt,
+                    production_directions=None
+                    if any(
+                        value is not None and value != getattr(current, field)
+                        for field, value in (
+                            ("prompt", edit.prompt),
+                            ("dialogue", edit.dialogue),
+                            ("duration_ms", edit.duration_ms),
+                            ("shot_size", edit.shot_size),
+                            ("camera_movement", edit.camera_movement),
+                            ("asset_references", edit.asset_references),
+                        )
+                    )
+                    else current.production_directions,
                     model_strategy=edit.model_strategy if edit.model_strategy is not None else current.model_strategy,
                     cost_tier=edit.cost_tier if edit.cost_tier is not None else current.cost_tier,
                     asset_references=(
@@ -480,17 +585,30 @@ class StoryboardService:
             second_duration = current.duration_ms - first_duration
             index = current.position - 1
             first = replace(
-                current, shot_number=f"{current.shot_number}A", duration_ms=first_duration, quality_issues=()
+                current,
+                shot_number=f"{current.shot_number}A",
+                duration_ms=first_duration,
+                production_directions=None,
+                quality_issues=(),
+                continuity_changes=tuple(
+                    change for change in current.continuity_changes if change.effective_from == "thisShot"
+                ),
             )
             second = replace(
                 current,
                 shot_id=self._identifiers.new("shot"),
                 shot_number=f"{current.shot_number}B",
+                generation_task_id=None,
+                generation_submission=None,
                 duration_ms=second_duration,
+                production_directions=None,
                 selected_media_id=None,
                 generation_status=GenerationStatus.NOT_STARTED,
                 quality_issues=(),
                 replacements=(),
+                continuity_changes=tuple(
+                    change for change in current.continuity_changes if change.effective_from == "afterShot"
+                ),
             )
             combined = (*storyboard.shots[:index], first, second, *storyboard.shots[index + 1 :])
             return tuple(replace(item, position=position) for position, item in enumerate(combined, 1))
@@ -542,8 +660,18 @@ class StoryboardService:
                 duration_ms=sum(item.duration_ms for item in selected),
                 dialogue="\n".join(item.dialogue for item in selected if item.dialogue),
                 prompt="\n\n".join(item.prompt for item in selected if item.prompt),
+                reference_clips=tuple(dict.fromkeys(clip for item in selected for clip in item.reference_clips)),
                 asset_references=references,
+                source_anchors=tuple(dict.fromkeys(anchor for item in selected for anchor in item.source_anchors))
+                if all(item.source_anchors for item in selected)
+                else (),
+                continuity_changes=tuple(
+                    dict.fromkeys(change for item in selected for change in item.continuity_changes)
+                ),
+                production_directions=None,
                 selected_media_id=None,
+                generation_task_id=None,
+                generation_submission=None,
                 generation_status=GenerationStatus.NOT_STARTED,
                 quality_issues=(),
                 replacements=(),
@@ -771,6 +899,7 @@ class StoryboardService:
         reason: str,
         idempotency_key: str,
         allow_frozen_execution: bool = False,
+        media_type: str | None = None,
     ) -> MutationResult:
         action = "storyboard.shot_replaced"
         fingerprint = _fingerprint(
@@ -804,6 +933,7 @@ class StoryboardService:
                     reason=reason,
                     actor_id=context.actor_id,
                     replaced_at=now,
+                    media_type=media_type,
                 )
                 shots.append(
                     replace(
@@ -840,6 +970,17 @@ class StoryboardService:
         model_id: str | None,
         idempotency_key: str,
         reference_mode: str = "linked",
+        production_prompt: str | None = None,
+        reference_ids: tuple[str, ...] = (),
+        visual_inputs: list[dict[str, str]] | None = None,
+        visual_quote: dict[str, object] | None = None,
+        output_aspect_ratio: str | None = None,
+        creative_trace: dict[str, object] | None = None,
+        ai_options: Mapping[str, object] | None = None,
+        expected_quote: dict[str, object] | None = None,
+        review_token: str | None = None,
+        media_operation: dict[str, object] | None = None,
+        replaceable_submission_key: str | None = None,
     ) -> ShotGenerationPreparation:
         """Reserve a real request before submission, without inventing a task or queue state."""
         action = "storyboard.shot_generation_prepared"
@@ -849,14 +990,7 @@ class StoryboardService:
             raise ContractViolation("GENERATION_MEDIA_TYPE_INVALID")
         if reference_mode not in {"linked", "description", "visual"}:
             raise ContractViolation("GENERATION_INPUT_REFERENCE_MODE_INVALID")
-        identity = _fingerprint(
-            {
-                "scope": _scope_dict(context.scope),
-                "actor_id": context.actor_id,
-                "storyboard_id": storyboard_id,
-                "key": idempotency_key,
-            }
-        )
+        identity = shot_generation_identity(context, storyboard_id, idempotency_key)
         fingerprint = _fingerprint(
             {
                 "operation": action,
@@ -867,6 +1001,12 @@ class StoryboardService:
                 "shot_id": shot_id,
                 "media_type": media_type,
                 **({"reference_mode": reference_mode} if reference_mode != "linked" else {}),
+                **({"production_prompt": production_prompt} if production_prompt is not None else {}),
+                **({"reference_ids": reference_ids} if reference_ids else {}),
+                **({"visual_inputs": visual_inputs, "visual_quote": visual_quote} if visual_inputs is not None else {}),
+                **({"output_aspect_ratio": output_aspect_ratio} if output_aspect_ratio is not None else {}),
+                **({"media_operation": media_operation} if media_operation else {}),
+                **({"ai_options": dict(ai_options)} if ai_options else {}),
                 "provider_id": provider_id,
                 "model_id": model_id,
             }
@@ -876,17 +1016,45 @@ class StoryboardService:
             shot = next((item for item in board.shots if item.shot_id == shot_id), None)
             if shot is None:
                 raise ContractViolation("SHOT_NOT_FOUND")
-            if not shot.prompt.strip():
+            prompt = shot.prompt if production_prompt is None else production_prompt
+            if not prompt.strip():
                 raise ContractViolation("SHOT_PROMPT_REQUIRED")
-            if len(shot.prompt) > 100_000 or any(
+            if len(prompt) > 100_000 or any(
                 value is not None and (not value.strip() or len(value) > 128) for value in (provider_id, model_id)
             ):
                 raise ContractViolation("GENERATION_REQUEST_INVALID")
             if model_id is not None and provider_id is None:
                 raise ContractViolation("GENERATION_MODEL_PROVIDER_REQUIRED")
             pending = shot.generation_submission
+            if (
+                pending
+                and replaceable_submission_key
+                and pending.get("state") == "pending"
+                and pending.get("idempotency_key") == replaceable_submission_key
+                and replaceable_submission_key != f"m05-generation:{identity}"
+                and not pending.get("dispatch_token")
+            ):
+                pending = None
             if pending is not None and pending.get("state") == "pending":
-                if pending.get("reference_mode", "linked") != reference_mode:
+                if (
+                    pending.get("reference_mode", "linked") != reference_mode
+                    or pending.get("visual_inputs") != visual_inputs
+                    or pending.get("visual_quote") != visual_quote
+                    or pending.get("output_aspect_ratio") != output_aspect_ratio
+                    or pending.get("media_operation") != media_operation
+                    or ("ai_options" in pending and pending["ai_options"] != (ai_options or {}))
+                    or ("expected_quote" in pending and pending["expected_quote"] != expected_quote)
+                ):
+                    raise ContractViolation("SHOT_GENERATION_SUBMISSION_PENDING")
+                if (
+                    pending.get("production_prompt") != production_prompt
+                    or tuple(
+                        pending_references
+                        if isinstance(pending_references := pending.get("reference_ids"), list)
+                        else []
+                    )
+                    != reference_ids
+                ):
                     raise ContractViolation("SHOT_GENERATION_SUBMISSION_PENDING")
                 if any(
                     pending.get(name) != value
@@ -899,15 +1067,33 @@ class StoryboardService:
                     raise ContractViolation("SHOT_GENERATION_SUBMISSION_PENDING")
                 submission = pending
             else:
-                shot_generation_references(shot, reference_mode)
+                shot_generation_references(
+                    shot,
+                    reference_mode,
+                    has_additional_references=bool(reference_ids),
+                    selected_asset_ids=[item["id"] for item in visual_inputs] if visual_inputs is not None else None,
+                )
                 submission = {
                     "idempotency_key": f"m05-generation:{identity}",
                     "source_version": board.version,
                     "media_type": media_type,
                     **({"reference_mode": reference_mode} if reference_mode != "linked" else {}),
+                    **({"production_prompt": production_prompt} if production_prompt is not None else {}),
+                    **({"reference_ids": list(reference_ids)} if reference_ids else {}),
+                    **(
+                        {"visual_inputs": visual_inputs, "visual_quote": visual_quote}
+                        if visual_inputs is not None
+                        else {}
+                    ),
                     "provider_id": provider_id,
                     "model_id": model_id,
                     "state": "pending",
+                    **({"output_aspect_ratio": output_aspect_ratio} if output_aspect_ratio is not None else {}),
+                    **({"creative_trace": creative_trace} if creative_trace is not None else {}),
+                    **({"ai_options": dict(ai_options)} if ai_options is not None else {}),
+                    **({"expected_quote": expected_quote} if expected_quote is not None else {}),
+                    **({"review_token": review_token} if review_token else {}),
+                    **({"media_operation": media_operation} if media_operation else {}),
                 }
             return tuple(
                 replace(item, generation_submission=dict(submission)) if item.shot_id == shot_id else item
@@ -1077,6 +1263,30 @@ class StoryboardService:
                 if attempt == 7:
                     raise
         raise ContractViolation("GENERATION_SUBMISSION_MISMATCH")
+
+    def add_imported_candidate(
+        self, context: AccessContext, *, storyboard_id: str, shot_id: str, task_id: str, expected_version: int
+    ) -> MutationResult:
+        def add(board: Storyboard) -> tuple[Shot, ...]:
+            if not any(shot.shot_id == shot_id for shot in board.shots):
+                raise ContractViolation("SHOT_NOT_FOUND")
+            return tuple(
+                replace(shot, imported_media_task_ids=(*shot.imported_media_task_ids, task_id))
+                if shot.shot_id == shot_id and task_id not in shot.imported_media_task_ids
+                else shot
+                for shot in board.shots
+            )
+
+        return self._mutate(
+            context,
+            action="storyboard.candidate_imported",
+            storyboard_id=storyboard_id,
+            expected_version=expected_version,
+            idempotency_key=f"import:{task_id}",
+            fingerprint=_fingerprint({"shot": shot_id, "task": task_id}),
+            transform=add,
+            execution_only=True,
+        )
 
     def record_shot_generation_task(
         self,
@@ -1413,7 +1623,8 @@ class StoryboardService:
             shots = transform(current)
             if execution_only:
                 self._assert_execution_plan_unchanged(current, shots)
-            self._validate_assets(context, shots)
+            else:
+                self._validate_assets(context, shots)
             now = self._now()
             next_version = current.version + 1
             changed = replace(
@@ -1457,6 +1668,10 @@ class StoryboardService:
             model_strategy=draft.model_strategy,
             cost_tier=draft.cost_tier,
             asset_references=draft.asset_references,
+            source_anchors=draft.source_anchors,
+            continuity_changes=draft.continuity_changes,
+            production_directions=draft.production_directions,
+            reference_clips=draft.reference_clips,
             selected_media_id=None,
             generation_status=GenerationStatus.NOT_STARTED,
         )
@@ -1520,6 +1735,7 @@ class StoryboardService:
             "generation_status",
             "replacements",
             "generation_submission",
+            "imported_media_task_ids",
         }
 
         def plans(values: tuple[Shot, ...]) -> list[dict[str, object]]:
@@ -1644,6 +1860,17 @@ def _scope_dict(scope: StoryboardScope) -> dict[str, str]:
         "workspace_id": scope.workspace_id,
         "project_id": scope.project_id,
     }
+
+
+def shot_generation_identity(context: AccessContext, storyboard_id: str, request_key: str) -> str:
+    return _fingerprint(
+        {
+            "scope": _scope_dict(context.scope),
+            "actor_id": context.actor_id,
+            "storyboard_id": storyboard_id,
+            "key": request_key,
+        }
+    )
 
 
 def _fingerprint(value: Mapping[str, object]) -> str:

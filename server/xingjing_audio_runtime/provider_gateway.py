@@ -68,6 +68,7 @@ class HttpAudioMediaProvider:
             "taskKind": task.get("task_kind"),
             "resourceType": task.get("resource_type"),
             "resourceId": task.get("resource_id"),
+            **({"subtitleCue": task["subtitleCue"]} if "subtitleCue" in task else {}),
             "maxAttempts": task.get("max_attempts"),
             "providerId": self.provider_id,
         }

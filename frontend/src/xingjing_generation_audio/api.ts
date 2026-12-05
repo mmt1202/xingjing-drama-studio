@@ -19,6 +19,7 @@ export interface AudioListOptions {
   language?: string;
   status?: string;
   taskKind?: string;
+  resourceId?: string;
 }
 interface GenerationAudioApiOptions {
   /** Legacy route option; scope is resolved by the trusted server session and this value is ignored. */

@@ -25,6 +25,7 @@ export function WorkspaceShell({
   children,
   actions,
   libraryHeader,
+  studioHeader,
 }: {
   readonly context: SessionContext;
   readonly title: string;
@@ -34,7 +35,11 @@ export function WorkspaceShell({
   readonly children: ReactNode;
   readonly actions?: ReactNode;
   readonly libraryHeader?: boolean;
+  readonly studioHeader?: boolean;
 }) {
+  if (studioHeader) return <main className="xj-studio-workspace xj-board-studio" style={{ colorScheme: "dark" }}>
+    <header className="xj-studio-bar"><h1>{title}</h1>{actions}</header>{children}
+  </main>;
   return (
     <main
       className="min-h-full bg-[#07080C] p-4 text-[#F5F6FA] sm:p-6"

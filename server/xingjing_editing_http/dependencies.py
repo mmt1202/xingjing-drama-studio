@@ -3,10 +3,11 @@ from __future__ import annotations
 import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from fastapi import Request
 
-from server.xingjing_editing import AccessContext, RenderService, TimelineService
+from server.xingjing_editing import AccessContext, FinalVideoVersion, RenderService, TimelineService
 from server.xingjing_editing.ports import AuditReader, RenderRepository
 from server.xingjing_editing.render_service import FinalVersionSelectionService
 
@@ -27,6 +28,7 @@ class EditingDependencies:
     render_input_validator: RenderInputValidator | None = None
     final_selection_service: FinalVersionSelectionService | None = None
     render_unavailable_code: str = "EDITING_RENDER_SERVICE_NOT_CONFIGURED"
+    review_copy: Callable[[FinalVideoVersion], Awaitable[Path]] | None = None
 
     async def access_context(self, request: Request) -> AccessContext:
         context = self.access_context_resolver(request)
@@ -91,6 +93,7 @@ def create_editing_dependencies(
     render_input_validator: RenderInputValidator | None = None,
     final_selection_service: FinalVersionSelectionService | None = None,
     render_unavailable_code: str = "EDITING_RENDER_SERVICE_NOT_CONFIGURED",
+    review_copy: Callable[[FinalVideoVersion], Awaitable[Path]] | None = None,
 ) -> EditingDependencies:
     return EditingDependencies(
         timeline_service=timeline_service,
@@ -103,6 +106,7 @@ def create_editing_dependencies(
         render_input_validator=render_input_validator,
         final_selection_service=final_selection_service,
         render_unavailable_code=render_unavailable_code,
+        review_copy=review_copy,
     )
 
 

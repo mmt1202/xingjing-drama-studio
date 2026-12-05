@@ -15,8 +15,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import Response
 
 from lib.i18n import get_translator
+from server.xingjing_ai.service import AiConfigurationError
 from server.xingjing_budget import BudgetError
 from server.xingjing_generation import GenerationRequest
+from server.xingjing_generation.contracts import read_expected_quote
 from server.xingjing_generation_persistence import GenerationBillingError, TaskScopeNotFound, VersionConflict
 from server.xingjing_generation_persistence.repository import GeneratedAsset
 from server.xingjing_generation_runtime.creator_queue import GROUPS as CREATOR_TASK_GROUPS
@@ -40,11 +42,18 @@ class GenerationContractRoute(APIRoute):
                 return await original(request)
             except GenerationHttpError as error:
                 return _error(request, error.code, error.status_code, error.details)
+            except AiConfigurationError as error:
+                details = (
+                    {**error.details, "submissionState": "rejected"} if request.method == "POST" else error.details
+                )
+                return _error(request, error.code, error.status, details)
             except GenerationRuntimeUnavailable as error:
                 return _error(
                     request,
                     error.code,
-                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    status.HTTP_409_CONFLICT
+                    if error.code == "GENERATION_QUOTE_CHANGED"
+                    else status.HTTP_503_SERVICE_UNAVAILABLE,
                     {"submissionState": "rejected"} if error.submission_rejected else None,
                 )
             except BudgetError as error:
@@ -83,6 +92,7 @@ class GenerationContractRoute(APIRoute):
                     in {
                         "GENERATION_TASK_VERSION_CONFLICT",
                         "GENERATION_TASK_NOT_CANCELLABLE",
+                        "GENERATION_SHOT_REVIEW_REQUIRED",
                         "GENERATION_PROVIDER_OUTCOME_UNKNOWN",
                         "MODEL_CONFIGURATION_CHANGED",
                     }
@@ -96,13 +106,68 @@ class GenerationContractRoute(APIRoute):
 def create_generation_router(runtime: GenerationRuntime) -> APIRouter:
     router = APIRouter(route_class=GenerationContractRoute)
 
+    @router.post("/projects/{project_id}/canvas-generation/{action}")
+    async def free_canvas_generation(request: Request, project_id: str, action: str):
+        from pydantic import ValidationError
+
+        from server.xingjing_generation_runtime.free_canvas import FreeCanvasDraft, review_free_canvas
+
+        if action not in {"review", "submit", "receipt"}:
+            raise GenerationHttpError("INVALID_GENERATION_REQUEST", 404)
+        context = await runtime.context_for(
+            request, project_id, "generation.view" if action != "submit" else "generation.manage"
+        )
+        body = await _json_object(request)
+        key = request.headers.get("Idempotency-Key", "")
+        if action != "review":
+            if not key.startswith("canvas-") or len(key) > 128:
+                raise GenerationHttpError("IDEMPOTENCY_KEY_REQUIRED")
+            if runtime.repository is None:
+                raise GenerationRuntimeUnavailable("GENERATION_RUNTIME_UNAVAILABLE")
+            prior = await runtime.repository.get_by_idempotency_scope(
+                f"{context.workspace_id}:{key}", project_id=project_id
+            )
+            if action == "receipt":
+                return _success(
+                    context.request_id,
+                    {
+                        "task": prior.creator_payload()
+                        if prior and prior.request.parameters.get("canvas_review_token")
+                        else None
+                    },
+                )
+        else:
+            prior = None
+        try:
+            draft = FreeCanvasDraft.model_validate(body.get("draft"))
+        except ValidationError as error:
+            raise GenerationHttpError("GENERATION_INPUT_ASSET_REFERENCE_INVALID", 422) from error
+        if prior is not None:
+            if prior.request.parameters.get("canvas_draft_hash") != draft.signature() or prior.request.parameters.get(
+                "canvas_review_token"
+            ) != body.get("previewToken"):
+                raise GenerationHttpError("IDEMPOTENCY_KEY_REUSED", 409)
+            return _success(context.request_id, {"task": prior.creator_payload()})
+        reviewed, preview = await review_free_canvas(runtime, context, project_id, draft)
+        if action == "review":
+            return _success(context.request_id, preview)
+        if preview.get("aspectRatioConflict"):
+            raise GenerationHttpError("GENERATION_ASPECT_RATIO_CONFLICT", 409, {"submissionState": "rejected"})
+        if body.get("previewToken") != preview["previewToken"] or body.get("expectedQuote") != preview["quote"]:
+            raise GenerationHttpError("GENERATION_QUOTE_CHANGED", 409, {"submissionState": "rejected"})
+        task = await runtime.submit(
+            context, project_id, reviewed, idempotency_key=key, expected_quote=read_expected_quote(preview["quote"])
+        )
+        return _success(context.request_id, {"task": task.creator_payload()})
+
     @router.get("/generation-tasks")
     async def list_generation_tasks_by_query(request: Request):
         return await _list_generation_tasks(runtime, request, _project_query(request))
 
     @router.get("/generation-services")
     async def generation_services(request: Request):
-        context = await runtime.context_for(request, _project_query(request), "generation.view")
+        project_id = _project_query(request)
+        context = await runtime.context_for(request, project_id, "generation.view")
         media = _optional_choice(request.query_params.get("mediaType"), {"image", "video"}, "INVALID_MEDIA_TYPE")
         capabilities = list(dict.fromkeys(request.query_params.getlist("capability")))
         if (
@@ -111,7 +176,10 @@ def create_generation_router(runtime: GenerationRuntime) -> APIRouter:
             or not all(_optional_identifier(c, "INVALID_CAPABILITY") == c and c for c in capabilities)
         ):
             raise GenerationHttpError("INVALID_GENERATION_REQUEST")
-        offers = await runtime.creator_services(context, media, capabilities)
+        model = request.query_params.get("model")
+        if model is not None and (not model.strip() or len(model) > 300):
+            raise GenerationHttpError("INVALID_GENERATION_REQUEST")
+        offers = await runtime.creator_services(context, media, capabilities, project_id=project_id, model=model)
         response = _success(context.request_id, {"services": offers})
         response.headers["Cache-Control"] = "private, no-store"
         return response
@@ -127,6 +195,18 @@ def create_generation_router(runtime: GenerationRuntime) -> APIRouter:
                 "canManageModels": "admin.model.manage" in context.permissions,
             },
         )
+
+    @router.get("/projects/{project_id}/assets/{asset_id}/reference-impact")
+    async def asset_reference_impact(request: Request, project_id: str, asset_id: str):
+        context = await runtime.context_for(request, project_id, "generation.view")
+        if not {"asset.view", "shot.view"}.issubset(context.permissions):
+            raise GenerationHttpError("PERMISSION_DENIED", 403)
+        report = await runtime.asset_reference_impact(context, project_id, asset_id)
+        if report is None:
+            raise GenerationHttpError("ASSET_NOT_FOUND", 404)
+        response = _success(context.request_id, report)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     @router.get("/projects/{project_id}/assets/{asset_id}/latest-character-image")
     async def latest_character_image(request: Request, project_id: str, asset_id: str):
@@ -156,7 +236,16 @@ def create_generation_router(runtime: GenerationRuntime) -> APIRouter:
             request.query_params.get("offset"), default=0, minimum=0, maximum=2**31 - 1, code="INVALID_OFFSET"
         )
         limit = _integer(request.query_params.get("limit"), default=8, minimum=1, maximum=48, code="INVALID_LIMIT")
-        images, total = await runtime.character_artworks(context, project_id, asset_id, offset, limit)
+        capability = _optional_identifier(request.query_params.get("capability"), "INVALID_CAPABILITY")
+        if capability is not None and capability not in {
+            "image_generation",
+            "character_turnaround",
+            "character_expressions",
+        }:
+            raise GenerationHttpError("INVALID_CAPABILITY")
+        images, total = await runtime.character_artworks(
+            context, project_id, asset_id, offset, limit, capability=capability
+        )
         response = _success(context.request_id, {"items": [asdict(image) for image in images], "total": total})
         response.headers["Cache-Control"] = "private, no-store"
         return response
@@ -373,6 +462,19 @@ async def _get_generation_task(
         context.request_id,
         {
             "task": payload,
+            "productionTrace": task.request.parameters.get("storyboard_creative_trace")
+            or task.request.parameters.get("canvas_creative_trace"),
+            **(
+                {
+                    "creatorImport": {
+                        **cast(dict, task.request.parameters["creator_import"]),
+                        "importedAt": task.completed_at,
+                    }
+                }
+                if task.request.capability == "media_import"
+                and isinstance(task.request.parameters.get("creator_import"), dict)
+                else {}
+            ),
             "generatedAssets": [_creator_asset(asset) for asset in assets],
             "selectedCandidate": asdict(selected_candidate) if selected_candidate else None,
             "costEvidence": [
@@ -401,12 +503,30 @@ async def _submit_generation_task(runtime: GenerationRuntime, request: Request, 
     body = await _json_object(request)
     if "workspace_id" in body or "project_id" in body:
         raise GenerationHttpError("GENERATION_REQUEST_SCOPE_SERVER_ASSIGNED")
-    if "resolved_input_assets" in body:
+    if (
+        "resolved_input_assets" in body
+        or "ai_execution" in body
+        or body.get("capability") == "media_import"
+        or (
+            isinstance(parameters := body.get("parameters"), dict)
+            and {
+                "storyboard_creative_trace",
+                "shot_operation",
+                "shot_reference_roles",
+                "creator_import",
+                "canvas_creative_trace",
+                "canvas_review_token",
+                "canvas_draft_hash",
+            }.intersection(parameters)
+        )
+    ):
         raise GenerationHttpError("GENERATION_INPUT_ASSET_REFERENCE_INVALID")
+    expected_quote = read_expected_quote(body["expectedQuote"]) if "expectedQuote" in body else None
     try:
         generation_request = GenerationRequest.model_validate(
             {
-                **body,
+                **{k: v for k, v in body.items() if k not in {"aiOptions", "expectedQuote"}},
+                **({"ai_options": body["aiOptions"]} if "aiOptions" in body else {}),
                 "requested_provider_id": None,
                 "requested_model_id": None,
                 "workspace_id": context.workspace_id,
@@ -415,7 +535,13 @@ async def _submit_generation_task(runtime: GenerationRuntime, request: Request, 
         )
     except ValueError as error:
         raise GenerationHttpError("INVALID_GENERATION_REQUEST", status.HTTP_422_UNPROCESSABLE_CONTENT) from error
-    task = await runtime.submit(context, project_id, generation_request, idempotency_key=idempotency_key)
+    task = await runtime.submit(
+        context,
+        project_id,
+        generation_request,
+        idempotency_key=idempotency_key,
+        expected_quote=expected_quote,
+    )
     return _success(context.request_id, {"task": task.creator_payload()})
 
 
@@ -557,6 +683,7 @@ def _success(request_id: str, data: Mapping[str, object], *, total: int | None =
 def _error(request: Request, code: str, status_code: int, details: Mapping[str, object] | None = None) -> JSONResponse:
     request_id = (request.headers.get("X-Request-Id") or "unknown").strip() or "unknown"
     translated = {
+        "GENERATION_SHOT_REVIEW_REQUIRED",
         "GENERATION_INPUT_ASSET_VERSION_REQUIRED",
         "GENERATION_INPUT_ASSET_VERSION_NOT_FOUND",
         "GENERATION_INPUT_ASSET_CONTENT_MISMATCH",
@@ -577,12 +704,24 @@ def _error(request: Request, code: str, status_code: int, details: Mapping[str, 
         "MODEL_ROUTE_RESERVATION_TASK_MISMATCH",
         "MODEL_ROUTE_RESERVATION_CONFLICT",
     }
-    message = (
-        {"message": get_translator(request)(code.lower())}
-        if code in translated
-        or code.startswith(("BUDGET_", "PROJECT_BUDGET_", "EPISODE_BUDGET_", "GENERATION_NATIVE_"))
-        else {}
-    )
+    key = {
+        "GENERATION_QUOTE_CHANGED": "model_configuration_changed",
+        "GENERATION_QUOTE_INVALID": "request_invalid",
+    }.get(code)
+    if code.startswith("AI_"):
+        key = f"ai.{code}"
+    elif code in translated or code.startswith(
+        (
+            "BUDGET_",
+            "PROJECT_BUDGET_",
+            "EPISODE_BUDGET_",
+            "GENERATION_NATIVE_",
+            "GENERATION_MINIMAX_",
+            "GENERATION_HIGGSFIELD_",
+        )
+    ):
+        key = code.lower()
+    message = {"message": get_translator(request)(key)} if key else {}
     return JSONResponse(
         status_code=status_code,
         content={"error": {"code": code, **message, "details": dict(details or {})}, "meta": {"requestId": request_id}},

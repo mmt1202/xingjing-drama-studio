@@ -8,10 +8,12 @@ from hashlib import sha256
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from lib.text_backends.base import DEFAULT_MAX_OUTPUT_TOKENS, TextGenerationRequest, TextTaskType
+from lib import ai_runtime
+from lib.text_backends.base import DEFAULT_MAX_OUTPUT_TOKENS, TextGenerationRequest, TextTaskType, resolve_schema
 from lib.text_generator import TextGenerator
 from lib.text_utils import strip_json_code_fences
 from server.xingjing_content_persistence import SqlAlchemyContentAiRequestRepository
+from server.xingjing_generation.creative_trace import CreativeTrace, creative_trace
 
 from .models import (
     CharacterInsight,
@@ -25,6 +27,18 @@ from .parser import parse_script
 
 MAX_AI_INPUT_CHARS = 20_000
 MAX_AI_INSTRUCTION_CHARS = 2_000
+_ANALYZE_SYSTEM_PROMPT = (
+    "你是影视编剧与结构分析师。把输入的小说或工作副本文本改编为完整、可执行的标准剧本，"
+    "放入screenplay字段；每场以‘场景：地点｜时间｜内/外’开头，正文分为‘动作：’、‘旁白：’或‘人物名：’。"
+    "章节标题可保留为Markdown标题；场景外不得遗留普通叙事。不得截断正文。"
+    "除了创作者在改编要求中明确指定的改动，保留原文的人物和情节事实。"
+    "同时提取人物、场景、道具、人物关系、情节点与分集建议；scene_ids必须使用输出场景顺序编号S001、S002等。"
+    "新增或改写内容不得编造原小说坐标。输出必须严格符合 JSON Schema。"
+)
+_REWRITE_SYSTEM_PROMPT = (
+    "你是专业影视编剧。必须保留原文可追踪性，不改变未要求修改的事实，"
+    "输出完整改写后剧本和简明变更摘要，严格符合 JSON Schema。"
+)
 logger = logging.getLogger(__name__)
 
 
@@ -45,6 +59,31 @@ class ContentAiInputTooLarge(ValueError):
 class AnalyzedScript:
     content: str
     analysis: ContentAnalysis
+
+
+def script_prompt(action: str, instruction: str = "", exact_dialogues: tuple[str, ...] = ()) -> tuple[str, str]:
+    if len(instruction) > MAX_AI_INSTRUCTION_CHARS:
+        raise ContentAiInputTooLarge(len(instruction), MAX_AI_INSTRUCTION_CHARS, scope="rewrite_instruction")
+    if action == "rewrite":
+        if not instruction.strip():
+            raise ValueError("REWRITE_INSTRUCTION_REQUIRED")
+        return _REWRITE_SYSTEM_PROMPT, f"改写要求：{instruction.strip()}\n完整剧本："
+    if action != "analyze":
+        raise ValueError("UNSUPPORTED_SCRIPT_ACTION")
+    system_prompt = _ANALYZE_SYSTEM_PROMPT
+    if exact_dialogues:
+        system_prompt += "\n以下是创作者确认的台词，将它们逐字保留为角色台词：" + json.dumps(
+            exact_dialogues, ensure_ascii=False
+        )
+    instructions = f"改编要求：{instruction.strip()}\n" if instruction.strip() else ""
+    return system_prompt, instructions + "分析以下剧本并返回结构化内容："
+
+
+def validate_script_model_input(source: str, approved_prompt: str | None = None) -> None:
+    if len(source) > MAX_AI_INPUT_CHARS:
+        raise ContentAiInputTooLarge(len(source))
+    if approved_prompt is not None and len(approved_prompt) > MAX_AI_INPUT_CHARS + MAX_AI_INSTRUCTION_CHARS + 200:
+        raise ContentAiInputTooLarge(len(approved_prompt), MAX_AI_INPUT_CHARS + MAX_AI_INSTRUCTION_CHARS + 200)
 
 
 class _Character(BaseModel):
@@ -108,6 +147,43 @@ class _RewriteResult(BaseModel):
     change_summary: str = Field(min_length=1, max_length=2000)
 
 
+class _PassageSuggestion(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reason: str = Field(min_length=1, max_length=1000)
+    replacement: str = Field(min_length=1, max_length=4000, pattern=r"^[^\r\n]+$")
+
+
+def _text_request(
+    source: str, schema: type[BaseModel], system_prompt: str, instruction: str, approved_prompt: str | None
+) -> TextGenerationRequest:
+    return TextGenerationRequest(
+        system_prompt=system_prompt,
+        prompt=approved_prompt if approved_prompt is not None else f"{instruction}\n{source}",
+        response_schema=schema,
+        max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
+    )
+
+
+def describe_script_trace(
+    document: ScriptDocument,
+    action: str,
+    instruction: str,
+    exact_dialogues: tuple[str, ...],
+    approved_prompt: str | None,
+) -> CreativeTrace:
+    source = document.current_version.source_content
+    validate_script_model_input(source, approved_prompt)
+    system_prompt, user_instruction = script_prompt(action, instruction, exact_dialogues)
+    schema = _StructuredAnalysis if action == "analyze" else _RewriteResult
+    request = _text_request(source, schema, system_prompt, user_instruction, approved_prompt)
+    trace = creative_trace(
+        "text", request.prompt, settings={"max_output_tokens": DEFAULT_MAX_OUTPUT_TOKENS}, sources=[document.title]
+    )
+    trace["systemPrompt"] = system_prompt
+    trace["responseSchema"] = resolve_schema(schema)
+    return trace
+
+
 class ContentAiService:
     def __init__(
         self,
@@ -119,11 +195,12 @@ class ContentAiService:
         self._requests = requests
         self._tenant_id = tenant_id
         self._project_name = project_name
+        self.ai_execution: dict | None = None
 
-    async def readiness(self) -> dict[str, object]:
+    async def readiness(self, task_type: TextTaskType = TextTaskType.SCRIPT) -> dict[str, object]:
         """Resolve local model configuration without submitting text or recording usage."""
         try:
-            await TextGenerator.create(TextTaskType.SCRIPT, self._project_name, read_only=True)
+            await TextGenerator.create(task_type, self._project_name, read_only=True)
         except (ValueError, KeyError, FileNotFoundError):
             state = "configuration_unavailable"
         except Exception as error:
@@ -134,22 +211,26 @@ class ContentAiService:
         return {"ready": state == "ready", "status": state, "checksProviderConnection": False}
 
     async def analyze(
-        self, document: ScriptDocument, *, expected_revision: int, idempotency_key: str
+        self,
+        document: ScriptDocument,
+        *,
+        expected_revision: int,
+        idempotency_key: str,
+        instruction: str = "",
+        exact_dialogues: tuple[str, ...] = (),
+        approved_prompt: str | None = None,
     ) -> AnalyzedScript | ContentAnalysis:
+        system_prompt, user_instruction = script_prompt("analyze", instruction, exact_dialogues)
         payload = await self._generate(
             document,
             action="analyze",
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
             schema=_StructuredAnalysis,
-            system_prompt=(
-                "你是影视编剧与结构分析师。把输入的小说或工作副本文本改编为完整、可执行的标准剧本，"
-                "放入screenplay字段；每场以‘场景：地点｜时间｜内/外’开头，正文分为‘动作：’、‘旁白：’或‘人物名：’。"
-                "章节标题可保留为Markdown标题；场景外不得遗留普通叙事。不得截断正文，不得虚构原文没有的情节或人物事实。"
-                "同时提取人物、场景、道具、人物关系、情节点与分集建议；scene_ids必须使用输出场景顺序编号S001、S002等。"
-                "新增或改写内容不得编造原小说坐标。输出必须严格符合 JSON Schema。"
-            ),
-            instruction="分析以下剧本并返回结构化内容：",
+            system_prompt=system_prompt,
+            instruction=user_instruction,
+            exact_dialogues=exact_dialogues,
+            approved_prompt=approved_prompt,
         )
         if "screenplay" not in payload:
             raise ValueError("CONTENT_AI_LEGACY_RESULT_REQUIRES_NEW_OPERATION")
@@ -213,24 +294,60 @@ class ContentAiService:
         expected_revision: int,
         instruction: str,
         idempotency_key: str,
+        approved_prompt: str | None = None,
     ) -> tuple[str, str]:
-        if not instruction.strip():
-            raise ValueError("REWRITE_INSTRUCTION_REQUIRED")
+        system_prompt, user_instruction = script_prompt("rewrite", instruction)
         payload = await self._generate(
             document,
             action="rewrite",
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
             schema=_RewriteResult,
-            system_prompt=(
-                "你是专业影视编剧。必须保留原文可追踪性，不改变未要求修改的事实，"
-                "输出完整改写后剧本和简明变更摘要，严格符合 JSON Schema。"
-            ),
-            instruction=f"改写要求：{instruction.strip()}\n完整剧本：",
-            instruction_characters=len(instruction),
+            system_prompt=system_prompt,
+            instruction=user_instruction,
+            approved_prompt=approved_prompt,
         )
         result = _RewriteResult.model_validate(payload)
         return result.content, result.change_summary
+
+    async def suggest_passage(
+        self, document: ScriptDocument, *, paragraph_id: str, expected_revision: int, idempotency_key: str, locale: str
+    ) -> dict[str, object]:
+        if document.revision != expected_revision:
+            raise ValueError("VERSION_CONFLICT")
+        paragraph = next(
+            (
+                p
+                for scene in document.current_version.scenes
+                for p in scene.paragraphs
+                if p.paragraph_id == paragraph_id
+            ),
+            None,
+        )
+        if paragraph is None or not paragraph.text.strip():
+            raise ValueError("INVALID_ACTION_PAYLOAD")
+        suggestion = _PassageSuggestion.model_validate(
+            await self._generate(
+                document,
+                action="suggestPassage",
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+                schema=_PassageSuggestion,
+                system_prompt=(
+                    "你是影视剧本编辑。针对指定的一段动作、旁白或对白提出一条具体修改建议。"
+                    "reason解释理由，使用给定的界面语言。replacement只给该段改写正文，保留原文语言，"
+                    "不加人物名或类型前缀，不换行。保留人物和事件事实，其他段落仅供上下文。"
+                ),
+                instruction=f"界面语言 {locale}，所选段落 {paragraph_id}，类型 {paragraph.kind}：{paragraph.text}\n剧本上下文：",
+            )
+        )
+        return {
+            "revision": expected_revision,
+            "paragraphId": paragraph_id,
+            "original": paragraph.text,
+            "reason": suggestion.reason,
+            "replacement": suggestion.replacement,
+        }
 
     async def _generate(
         self,
@@ -242,9 +359,22 @@ class ContentAiService:
         schema: type[BaseModel],
         system_prompt: str,
         instruction: str,
-        instruction_characters: int | None = None,
+        approved_prompt: str | None = None,
+        exact_dialogues: tuple[str, ...] = (),
     ) -> dict[str, object]:
         source = document.current_version.source_content
+        task_type = {
+            "analyze": TextTaskType.SCRIPT,
+            "direct": TextTaskType.DIRECTOR,
+            "rewrite": TextTaskType.REWRITE,
+            "suggestPassage": TextTaskType.PASSAGE,
+        }[action]
+        if ai_runtime.resolve_execution is not None:
+            self.ai_execution = await ai_runtime.resolve_execution(
+                str(task_type),
+                self._project_name,
+                request_key=f"{action}:{document.script_id}:{idempotency_key}",
+            )
         fingerprint = sha256(
             json.dumps(
                 {
@@ -252,6 +382,9 @@ class ContentAiService:
                     "scriptId": document.script_id,
                     "expectedRevision": expected_revision,
                     "instruction": instruction,
+                    **({"approvedPrompt": approved_prompt} if approved_prompt is not None else {}),
+                    **({"exactDialogues": exact_dialogues} if exact_dialogues else {}),
+                    **({"aiExecution": self.ai_execution["id"]} if self.ai_execution else {}),
                 },
                 ensure_ascii=False,
                 sort_keys=True,
@@ -272,10 +405,7 @@ class ContentAiService:
             raise ValueError("SCRIPT_FROZEN")
         if document.revision != expected_revision:
             raise ValueError("VERSION_CONFLICT")
-        if len(source) > MAX_AI_INPUT_CHARS:
-            raise ContentAiInputTooLarge(len(source))
-        if instruction_characters is not None and instruction_characters > MAX_AI_INSTRUCTION_CHARS:
-            raise ContentAiInputTooLarge(instruction_characters, MAX_AI_INSTRUCTION_CHARS, scope="rewrite_instruction")
+        validate_script_model_input(source, approved_prompt)
         now = datetime.now(UTC)
         claim = self._requests.claim(
             tenant_id=self._tenant_id,
@@ -294,16 +424,11 @@ class ContentAiService:
             raise ValueError("CONTENT_AI_REQUEST_IN_PROGRESS")
         try:
             try:
-                generator = await TextGenerator.create(TextTaskType.SCRIPT, self._project_name)
+                generator = await TextGenerator.create(task_type, self._project_name, ai_execution=self.ai_execution)
             except (ValueError, KeyError, FileNotFoundError) as error:
                 raise ContentAiConfigurationUnavailable() from error
             generated = await generator.generate(
-                TextGenerationRequest(
-                    system_prompt=system_prompt,
-                    prompt=f"{instruction}\n{source}",
-                    response_schema=schema,
-                    max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
-                ),
+                _text_request(source, schema, system_prompt, instruction, approved_prompt),
                 project_name=self._project_name,
             )
             raw_responses = [generated.text]
@@ -333,6 +458,16 @@ class ContentAiService:
                 )
                 raw_responses.append(repaired_generation.text)
                 result = schema.model_validate_json(strip_json_code_fences(repaired_generation.text))
+            if exact_dialogues and isinstance(result, _StructuredAnalysis):
+                screenplay = parse_script(result.screenplay, version_number=1, change_summary="validation")
+                dialogue = [
+                    paragraph.text
+                    for scene in screenplay.scenes
+                    for paragraph in scene.paragraphs
+                    if paragraph.kind == "dialogue"
+                ]
+                if any(not any(exact in line for line in dialogue) for exact in exact_dialogues):
+                    raise ValueError("SCRIPT_EXACT_DIALOGUE_MISSING")
             payload = result.model_dump(mode="json")
             payload["_provider"] = generated.provider
             payload["_model"] = generated.model
@@ -342,6 +477,7 @@ class ContentAiService:
                 "templateVersion": 1,
                 "systemPromptSha256": sha256(system_prompt.encode()).hexdigest(),
                 "instructionSha256": sha256(instruction.encode()).hexdigest(),
+                **({"approvedPromptSha256": sha256(approved_prompt.encode()).hexdigest()} if approved_prompt else {}),
                 "schemaSha256": sha256(
                     json.dumps(schema.model_json_schema(), sort_keys=True, ensure_ascii=False).encode()
                 ).hexdigest(),
@@ -349,6 +485,7 @@ class ContentAiService:
                 "repairAttempted": repaired,
                 "repairAttempts": 1 if repaired else 0,
                 "rawResponseSha256": [sha256(value.encode()).hexdigest() for value in raw_responses],
+                "aiExecution": self.ai_execution,
             }
             self._requests.succeed(
                 tenant_id=self._tenant_id,
@@ -372,6 +509,8 @@ class ContentAiService:
                 reason=str(error),
                 now=datetime.now(UTC),
             )
+            if str(error).startswith("AI_"):
+                raise
             if isinstance(error, ContentAiConfigurationUnavailable):
                 raise
             raise ValueError("CONTENT_AI_MODEL_FAILED") from error

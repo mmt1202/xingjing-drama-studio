@@ -700,7 +700,9 @@ class SqlAlchemyContentRepository:
             or document.director_confirmations[: len(previous_confirmations)] != previous_confirmations
         ):
             raise ValueError("IMMUTABLE_HISTORY_CONFLICT")
-        for candidate in document.director_versions[len(previous_versions) :]:
+        new_candidates = document.director_versions[len(previous_versions) :]
+        new_confirmations = document.director_confirmations[len(previous_confirmations) :]
+        for candidate in new_candidates:
             if candidate.number != len(previous_versions) + 1:
                 raise ValueError("IMMUTABLE_HISTORY_CONFLICT")
             session.add(
@@ -713,9 +715,10 @@ class SqlAlchemyContentRepository:
                 )
             )
             previous_versions = (*previous_versions, candidate)
-        for sequence, confirmation in enumerate(
-            document.director_confirmations[len(previous_confirmations) :], len(previous_confirmations) + 1
-        ):
+        if new_candidates and new_confirmations:
+            # A confirmation refers to an immutable candidate inserted by this same transaction.
+            session.flush()
+        for sequence, confirmation in enumerate(new_confirmations, len(previous_confirmations) + 1):
             candidate = next(
                 (item for item in document.director_versions if item.id == confirmation.candidate_id), None
             )

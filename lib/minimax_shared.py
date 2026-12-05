@@ -67,12 +67,13 @@ def resolve_minimax_api_key(api_key: str | None = None) -> str:
 
 
 def _minimax_host(configured: str | None) -> str:
-    """从配置的 base_url 提取 host 段（剥除 `/v1` 后缀），缺省回落国内站 host。"""
+    """从配置的 base_url 剥除 API 版本后缀，缺省回落国内站 host。"""
     # 先 strip 再判空：纯空白串（"   "）是真值会绕过 or，回落必须在 strip 之后，
     # 否则 base 变空串、派生出 "/v1" 这类非法相对 URL。
     base = ((configured or "").strip() or MINIMAX_BASE_URL).rstrip("/")
-    if base.endswith(_V1_SUFFIX):
-        return base[: -len(_V1_SUFFIX)]
+    for suffix in (_V1_SUFFIX, _V2_SUFFIX):
+        if base.endswith(suffix):
+            return base[: -len(suffix)]
     return base
 
 

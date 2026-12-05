@@ -90,6 +90,8 @@ class Choose(StrictModel):
 
 
 class Generate(StrictModel):
+    aiOptions: dict[str, str] | None = None
+    expectedQuote: dict[str, object] | None = None
     providerId: Identifier | None = None
     modelId: Identifier | None = None
     capability: Literal["image_generation"] = "image_generation"

@@ -4,10 +4,12 @@ import asyncio
 import hashlib
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import Protocol
+from uuid import uuid4
 
-from server.xingjing_editing import StoredRenderObject
+from server.xingjing_editing import FinalVideoVersion, StoredRenderObject
 
 _SCOPE_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _HASH_CHUNK_SIZE = 1024 * 1024
@@ -64,6 +66,83 @@ class LocalRenderObjectStorage:
             raise ObjectStorageConfigurationError(configured_root)
         self._root = configured_root.resolve()
         self._media_probe = media_probe
+        self._preview_slots = asyncio.Semaphore(2)
+
+    async def review_copy(self, version: FinalVideoVersion) -> Path:
+        """Serve a reduced review copy. The verified delivery master stays private."""
+        result = version.output
+        source = self._resolve_object_path(
+            tenant_id=version.tenant_id, workspace_id=version.workspace_id, object_key=result.object_key
+        )
+        if await asyncio.to_thread(self._read_file_metadata, source) != (result.size_bytes, result.content_sha256):
+            raise ObjectStorageError("FINAL_PREVIEW_SOURCE_MISSING", "Final media no longer matches this version")
+        target = self._resolve_object_path(
+            tenant_id=version.tenant_id,
+            workspace_id=version.workspace_id,
+            object_key=f"{version.tenant_id}/{version.workspace_id}/.review-copies/{result.content_sha256}.mp4",
+        )
+        async with self._preview_slots:
+            if target.is_file() and target.stat().st_size > 0:
+                return target
+            executable = shutil.which("ffmpeg")
+            if not executable:
+                raise ObjectStorageError("FINAL_PREVIEW_UNAVAILABLE", "Review encoder unavailable")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temp = target.with_name(f"{result.content_sha256}-{uuid4().hex}.mp4")
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    executable,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-i",
+                    str(source),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a?",
+                    "-map",
+                    "0:s?",
+                    "-map_metadata",
+                    "-1",
+                    "-vf",
+                    "scale=w='min(iw,640)':h='min(ih,640)':force_original_aspect_ratio=decrease:"
+                    "force_divisible_by=2,drawtext=text=PREVIEW:fontsize=18:fontcolor=white@0.9:"
+                    "box=1:boxcolor=black@0.6:boxborderw=5:x=12:y=12",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "28",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "96k",
+                    "-c:s",
+                    "mov_text",
+                    "-movflags",
+                    "+faststart",
+                    str(temp),
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                try:
+                    exit_code = await asyncio.wait_for(process.wait(), timeout=600)
+                except (TimeoutError, asyncio.CancelledError):
+                    if process.returncode is None:
+                        process.kill()
+                    await process.wait()
+                    raise
+                if exit_code or not temp.is_file() or not temp.stat().st_size:
+                    raise ObjectStorageError("FINAL_PREVIEW_UNAVAILABLE", "Could not encode review copy")
+                os.replace(temp, target)
+            except (OSError, TimeoutError) as error:
+                raise ObjectStorageError("FINAL_PREVIEW_UNAVAILABLE", "Review copy unavailable") from error
+            finally:
+                temp.unlink(missing_ok=True)
+        return target
 
     async def stat(
         self,

@@ -17,6 +17,8 @@ from server.agent_runtime.result_status import resolve_result_status
 from server.agent_runtime.service import AssistantService
 from server.agent_runtime.session_manager import AgentStartupError, SessionBusyError, SessionCapacityError
 from server.routers.assistant import agent_startup_failure_detail, get_assistant_service
+from server.xingjing_ai.router import bind_assistant_ai
+from server.xingjing_ai.service import AiConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +163,7 @@ async def agent_chat(
     - 超过 120 秒返回已收集的部分响应，status 为 "timeout"
     - 流异常收尾时从事件日志补齐回复；无法确认完整的非空回复以 truncated=true 标记
     """
+    await bind_assistant_ai(request, body.project_name)
     service = get_assistant_service()
 
     # 验证项目是否存在
@@ -202,6 +205,8 @@ async def agent_chat(
         # 会话正在处理中（并发冲突）
         logger.warning("会话对话请求冲突: %s", exc)
         raise ConflictError("session_busy") from exc
+    except AiConfigurationError:
+        raise
     except ValueError as exc:
         # 空消息内容等坏请求，str(exc) 只进日志
         logger.warning("会话对话请求非法: %s", exc)

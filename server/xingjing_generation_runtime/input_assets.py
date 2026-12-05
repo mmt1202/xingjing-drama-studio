@@ -9,17 +9,71 @@ import json
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from server.xingjing_assets.contracts import RightsEvidence
+from server.xingjing_assets.character_artwork import character_artwork_for_versions, character_artwork_from_content
+from server.xingjing_assets.contracts import AssetKind, AssetVersion, RightsEvidence
 from server.xingjing_assets_persistence.repository import AssetRow, AssetVersionRow, ReferenceRow, RightsRow
 from server.xingjing_generation.contracts import GenerationRequest, ResolvedGenerationInput
+from server.xingjing_generation.shot_operations import ShotMediaOperation
 from server.xingjing_generation_persistence.repository import GeneratedAssetRow, TaskRow
 from server.xingjing_identity_context import TrustedWorkspaceContext
 from server.xingjing_platform_persistence.persistence import ProjectRow
 
 from .artifact_storage import GeneratedArtifactStorageError, LocalGenerationArtifactStore
+from .creative_inputs import CREATIVE_REFERENCE_PREFIX
 
 MAX_INPUT_FILE_BYTES = 64 * 1024 * 1024
 MAX_INPUT_TOTAL_BYTES = 128 * 1024 * 1024
+
+
+async def catalog_artwork_versions(
+    session: AsyncSession, asset: AssetRow, version: AssetVersionRow
+) -> dict[str, AssetVersionRow]:
+    key = (asset.tenant_id, asset.workspace_id, asset.asset_id)
+    if asset.kind != AssetKind.CHARACTER:
+        return {"image_generation": version} if version.content.get("generatedMediaType") == "image" else {}
+
+    artwork = character_artwork_from_content(version.content)
+    versions = {version.version_id: version}
+    if artwork is None:
+        history = await session.scalars(
+            select(AssetVersionRow).where(
+                AssetVersionRow.tenant_id == asset.tenant_id,
+                AssetVersionRow.workspace_id == asset.workspace_id,
+                AssetVersionRow.asset_id == asset.asset_id,
+            )
+        )
+        versions = {row.version_id: row for row in history}
+        artwork = character_artwork_for_versions(
+            [
+                AssetVersion(
+                    row.version_id,
+                    row.sequence,
+                    row.content,
+                    row.content_sha256,
+                    row.change_note,
+                    row.created_at,
+                    row.derived_from_version_id,
+                )
+                for row in versions.values()
+            ],
+            version.version_id,
+        )
+    result: dict[str, AssetVersionRow] = {}
+    for kind, slot in artwork.items():
+        candidate = versions.get(slot["versionId"]) or await session.get(AssetVersionRow, (*key, slot["versionId"]))
+        if candidate and candidate.content.get("generatedAssetId") == slot["generatedAssetId"]:
+            result[kind] = candidate
+        elif version.content.get("generatedAssetId") == slot["generatedAssetId"]:
+            result[kind] = version
+    return result
+
+
+async def current_catalog_image_version(session: AsyncSession, asset: AssetRow) -> AssetVersionRow | None:
+    key = (asset.tenant_id, asset.workspace_id, asset.asset_id, asset.current_version_id)
+    current = await session.get(AssetVersionRow, key)
+    if current is None or asset.kind != AssetKind.CHARACTER:
+        return current
+    return (await catalog_artwork_versions(session, asset, current)).get("image_generation")
 
 
 def validate_input_media(request: GenerationRequest) -> None:
@@ -27,6 +81,17 @@ def validate_input_media(request: GenerationRequest) -> None:
     if request.capability == "inpaint":
         raise ValueError("GENERATION_INPUT_ROLES_UNSUPPORTED")
     inputs = request.resolved_input_assets
+    if "shot_operation" in request.parameters:
+        try:
+            edit = ShotMediaOperation.model_validate(request.parameters["shot_operation"])
+        except ValueError as error:
+            raise ValueError("GENERATION_INPUT_ASSET_REFERENCE_INVALID") from error
+        if (
+            edit.capability != request.capability
+            or (edit.sourceId and edit.kind != "replacement" and (not inputs or inputs[0].asset_id != edit.sourceId))
+            or (edit.kind == "replacement" and edit.sourceId in request.input_asset_ids)
+        ):
+            raise ValueError("GENERATION_INPUT_ASSET_REFERENCE_INVALID")
     if request.input_asset_ids and tuple(item.asset_id for item in inputs) != request.input_asset_ids:
         raise ValueError("GENERATION_INPUT_ASSET_UNVERIFIED")
     if (
@@ -90,7 +155,12 @@ class GenerationInputResolver:
         self._store = store
 
     async def resolve(
-        self, context: TrustedWorkspaceContext, project_id: str, request: GenerationRequest
+        self,
+        context: TrustedWorkspaceContext,
+        project_id: str,
+        request: GenerationRequest,
+        *,
+        verify_persisted_uploads: bool = False,
     ) -> GenerationRequest:
         if not request.input_asset_ids:
             validate_input_media(request)
@@ -116,6 +186,13 @@ class GenerationInputResolver:
                 ReferenceRow.project_id == project_id,
             )
             for asset_id in request.input_asset_ids:
+                if asset_id.startswith(CREATIVE_REFERENCE_PREFIX):
+                    if asset_id in selectors:
+                        raise ValueError("GENERATION_INPUT_ASSET_REFERENCE_INVALID")
+                    resolved.append(
+                        await self._creative_input(context, project_id, asset_id, request, verify_persisted_uploads)
+                    )
+                    continue
                 catalog = await session.scalar(
                     select(AssetRow).where(
                         AssetRow.tenant_id == context.tenant_id,
@@ -218,3 +295,43 @@ class GenerationInputResolver:
         for item in pinned:
             await read_verified_input(self._store, item)
         return result
+
+    @staticmethod
+    async def _creative_input(
+        context: TrustedWorkspaceContext,
+        project_id: str,
+        asset_id: str,
+        request: GenerationRequest,
+        verify_persisted_uploads: bool,
+    ) -> ResolvedGenerationInput:
+        if verify_persisted_uploads:
+            item = next((item for item in request.resolved_input_assets if item.asset_id == asset_id), None)
+            if (
+                item is None
+                or item.generated_asset_id != asset_id
+                or item.source_project_id != project_id
+                or not item.object_key.startswith(
+                    f"{context.workspace_id}/{project_id}/creative-references/{asset_id}."
+                )
+            ):
+                raise ValueError("GENERATION_INPUT_ASSET_NOT_ACCESSIBLE")
+            return item
+
+        from server.xingjing_creative_assistant.references import get_reference
+
+        reference = await get_reference(context.workspace_id, project_id, context.actor_id, asset_id)
+        if reference is None:
+            raise ValueError("GENERATION_INPUT_ASSET_NOT_ACCESSIBLE")
+        if reference.kind != "image":
+            raise ValueError("CREATIVE_REFERENCE_MEDIA_UNSUPPORTED")
+        return ResolvedGenerationInput(
+            asset_id=asset_id,
+            generated_asset_id=asset_id,
+            source_project_id=project_id,
+            source_task_id=asset_id,
+            object_key=reference.object_key,
+            media_type=reference.kind,
+            mime_type=reference.media_type,
+            content_sha256=reference.sha256,
+            size_bytes=reference.size_bytes,
+        )

@@ -176,7 +176,10 @@ lip_sync_versions = Table(
     ),
     ForeignKeyConstraint(
         ["subtitle_version_id", *_scope_columns],
-        ["xingjing_subtitle_track_versions.id", *[f"xingjing_subtitle_track_versions.{name}" for name in _scope_columns]],
+        [
+            "xingjing_subtitle_track_versions.id",
+            *[f"xingjing_subtitle_track_versions.{name}" for name in _scope_columns],
+        ],
         name="fk_xj_lip_sync_subtitle_scope",
         ondelete="RESTRICT",
     ),
@@ -210,6 +213,7 @@ generation_tasks = Table(
     Column("task_kind", String(32), nullable=False),
     Column("resource_type", String(32), nullable=False),
     Column("resource_id", String(128), nullable=False),
+    Column("approved_speech_text", String(4000), nullable=True),
     Column("status", String(24), nullable=False),
     Column("version", Integer, nullable=False, server_default=text("1")),
     Column("idempotency_key", String(255), nullable=False),
@@ -320,11 +324,57 @@ audit_events = Table(
     CheckConstraint("result IN ('succeeded', 'rejected', 'failed')", name="ck_xj_audio_audit_result"),
 )
 
-Index("ix_xj_audio_track_scope_updated", audio_tracks.c.tenant_id, audio_tracks.c.workspace_id, audio_tracks.c.project_id, audio_tracks.c.updated_at)
-Index("ix_xj_subtitle_track_scope_updated", subtitle_tracks.c.tenant_id, subtitle_tracks.c.workspace_id, subtitle_tracks.c.project_id, subtitle_tracks.c.updated_at)
-Index("ix_xj_audio_task_scope_status", generation_tasks.c.tenant_id, generation_tasks.c.workspace_id, generation_tasks.c.project_id, generation_tasks.c.status, generation_tasks.c.created_at)
-Index("ix_xj_audio_task_provider", generation_tasks.c.provider_name, generation_tasks.c.provider_task_id, unique=True, postgresql_where=generation_tasks.c.provider_task_id.is_not(None))
-Index("ix_xj_audio_billing_project_time", audio_billing_journals.c.tenant_id, audio_billing_journals.c.workspace_id, audio_billing_journals.c.project_id, audio_billing_journals.c.created_at)
-Index("ix_xj_lip_sync_scope_input", lip_sync_versions.c.tenant_id, lip_sync_versions.c.workspace_id, lip_sync_versions.c.project_id, lip_sync_versions.c.input_video_key, lip_sync_versions.c.updated_at)
-Index("uq_xj_lip_sync_selected_input", lip_sync_versions.c.tenant_id, lip_sync_versions.c.workspace_id, lip_sync_versions.c.project_id, lip_sync_versions.c.input_video_key, unique=True, postgresql_where=lip_sync_versions.c.is_selected.is_(True))
+Index(
+    "ix_xj_audio_track_scope_updated",
+    audio_tracks.c.tenant_id,
+    audio_tracks.c.workspace_id,
+    audio_tracks.c.project_id,
+    audio_tracks.c.updated_at,
+)
+Index(
+    "ix_xj_subtitle_track_scope_updated",
+    subtitle_tracks.c.tenant_id,
+    subtitle_tracks.c.workspace_id,
+    subtitle_tracks.c.project_id,
+    subtitle_tracks.c.updated_at,
+)
+Index(
+    "ix_xj_audio_task_scope_status",
+    generation_tasks.c.tenant_id,
+    generation_tasks.c.workspace_id,
+    generation_tasks.c.project_id,
+    generation_tasks.c.status,
+    generation_tasks.c.created_at,
+)
+Index(
+    "ix_xj_audio_task_provider",
+    generation_tasks.c.provider_name,
+    generation_tasks.c.provider_task_id,
+    unique=True,
+    postgresql_where=generation_tasks.c.provider_task_id.is_not(None),
+)
+Index(
+    "ix_xj_audio_billing_project_time",
+    audio_billing_journals.c.tenant_id,
+    audio_billing_journals.c.workspace_id,
+    audio_billing_journals.c.project_id,
+    audio_billing_journals.c.created_at,
+)
+Index(
+    "ix_xj_lip_sync_scope_input",
+    lip_sync_versions.c.tenant_id,
+    lip_sync_versions.c.workspace_id,
+    lip_sync_versions.c.project_id,
+    lip_sync_versions.c.input_video_key,
+    lip_sync_versions.c.updated_at,
+)
+Index(
+    "uq_xj_lip_sync_selected_input",
+    lip_sync_versions.c.tenant_id,
+    lip_sync_versions.c.workspace_id,
+    lip_sync_versions.c.project_id,
+    lip_sync_versions.c.input_video_key,
+    unique=True,
+    postgresql_where=lip_sync_versions.c.is_selected.is_(True),
+)
 Index("ix_xj_audio_audit_request", audit_events.c.tenant_id, audit_events.c.request_id)

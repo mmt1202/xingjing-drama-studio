@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import inspect
@@ -610,15 +611,24 @@ class ProductionComplianceRuntime:
     ) -> tuple[Path, str]:
         context = await self.resolve_context(request, project_id=project_id, required_permission="export.view")
         delivery = await self._store(context).get_delivery(project_id=project_id, request_id=request_id)
-        if delivery is None or delivery.object_key is None or delivery.format is None:
+        if (
+            delivery is None
+            or not delivery.object_key
+            or not delivery.format
+            or not delivery.content_sha256
+            or not delivery.size_bytes
+        ):
             raise FormalExportArtifactError("FORMAL_EXPORT_DELIVERY_NOT_FOUND")
         if self._export_executor is None:
             raise ComplianceRuntimeUnavailable("FORMAL_EXPORT_EXECUTOR_NOT_CONFIGURED")
         return (
-            self._export_executor.resolve_download(
+            await asyncio.to_thread(
+                self._export_executor.resolve_download,
                 tenant_id=context.trusted.tenant_id,
                 workspace_id=context.trusted.workspace_id,
                 object_key=delivery.object_key,
+                expected_digest=delivery.content_sha256,
+                expected_size=delivery.size_bytes,
             ),
             delivery.format,
         )

@@ -88,7 +88,7 @@ class TrustedWorkspaceContextResolver:
     def __init__(self, gateway: PlatformSessionGateway) -> None:
         self._gateway = gateway
 
-    async def __call__(self, request: Request) -> TrustedWorkspaceContext:
+    async def __call__(self, request: Request, *, project_id: str | None = None) -> TrustedWorkspaceContext:
         authorization = request.headers.get("Authorization", "")
         request_id = (request.headers.get("X-Request-Id") or str(uuid4())).strip()
         if authorization.startswith("Bearer arc-"):
@@ -100,6 +100,8 @@ class TrustedWorkspaceContextResolver:
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail={"code": "UNAUTHENTICATED"},
                 )
+            if project_id:
+                _request_project_id(request, project_id)
             scopes = payload.get("scopes")
             if not isinstance(scopes, list) or not all(isinstance(scope, str) for scope in scopes):
                 raise HTTPException(
@@ -131,7 +133,7 @@ class TrustedWorkspaceContextResolver:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail={"code": "WORKSPACE_CONTEXT_REQUIRED"},
             )
-        project_id = _request_project_id(request)
+        project_id = _request_project_id(request, project_id)
         permissions, effective_role = await _resolve_current_permissions(
             tenant_id=workspace_id,
             workspace_id=workspace_id,
@@ -302,8 +304,8 @@ def _permission_engine(database_url: str) -> _DynamicPermissionEngine:
     return _DynamicPermissionEngine(database_url)
 
 
-def _request_project_id(request: Request) -> str | None:
-    path_value = request.path_params.get("project_id") or request.path_params.get("projectId")
+def _request_project_id(request: Request, project_id: str | None = None) -> str | None:
+    path_value = project_id or request.path_params.get("project_id") or request.path_params.get("projectId")
     header_value = request.headers.get("X-Project-Id")
     path_project = path_value.strip() if isinstance(path_value, str) and path_value.strip() else None
     header_project = header_value.strip() if header_value and header_value.strip() else None

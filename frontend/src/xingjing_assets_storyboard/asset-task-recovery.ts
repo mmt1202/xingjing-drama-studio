@@ -1,5 +1,6 @@
 import type { TaskReceipt } from "./contracts";
 import { getSessionEpoch } from "@/utils/auth";
+import type { AiOptions } from "@/xingjing_ai/overrides";
 
 export function assetTaskBlocksGeneration(task?: TaskReceipt): boolean {
   return !!task && !task.waitingStopped && ["queued", "running", "retrying", "cancelling"].includes(task.status);
@@ -14,8 +15,10 @@ export interface PendingAssetSubmission {
   readonly action: RecoverableAssetAction;
   readonly targetId: string;
   readonly projectId?: string;
+  readonly episodeId?: string | null;
   readonly version: number;
   readonly payload: Record<string, unknown>;
+  readonly aiOptions?: Readonly<Partial<AiOptions>>;
   readonly idempotencyKey: string;
 }
 export function isRecoverableAssetAction(action: string): action is RecoverableAssetAction {
@@ -31,7 +34,10 @@ export function readPendingAssetSubmission(key: string): PendingAssetSubmission 
       || typeof value.idempotencyKey !== "string" || !value.idempotencyKey || value.idempotencyKey.length > 128
       || !Number.isSafeInteger(value.version) || (value.version ?? 0) < 1
       || (value.projectId !== undefined && (typeof value.projectId !== "string" || !value.projectId || value.projectId.length > 128))
-      || !value.payload || typeof value.payload !== "object" || Array.isArray(value.payload)) return undefined;
+      || (value.episodeId != null && (typeof value.episodeId !== "string" || value.episodeId.length > 128))
+      || !value.payload || typeof value.payload !== "object" || Array.isArray(value.payload)
+      || (value.aiOptions !== undefined && (!value.aiOptions || typeof value.aiOptions !== "object" || Array.isArray(value.aiOptions)
+        || Object.values(value.aiOptions).some(option => typeof option !== "string")))) return undefined;
     if (value.action !== "adoptGenerationOutput" && (typeof value.payload.sourceVersionId !== "string" || !value.payload.sourceVersionId)) return undefined;
     return value as PendingAssetSubmission;
   } catch { return undefined; }
@@ -48,17 +54,22 @@ export function clearPendingAssetSubmission(key: string): boolean {
   try { sessionStorage.removeItem(`${key}:pending`); return true; } catch { return false; }
 }
 
-export function readAssetTask(key: string): TaskReceipt | undefined {
+export function readAssetTask(key: string): Pick<TaskReceipt, "taskId" | "projectId" | "sourceVersionId" | "capability"> | undefined {
   try {
     const value = JSON.parse(sessionStorage.getItem(key) ?? "null") as Partial<TaskReceipt> | null;
     if (!value || typeof value.taskId !== "string" || !value.taskId || typeof value.projectId !== "string" || !value.projectId) return undefined;
-    return { taskId: value.taskId, projectId: value.projectId, status: "queued" };
+    return {
+      taskId: value.taskId, projectId: value.projectId,
+      sourceVersionId: typeof value.sourceVersionId === "string" ? value.sourceVersionId : undefined,
+      capability: typeof value.capability === "string" ? value.capability : undefined,
+    };
   } catch { return undefined; }
 }
 
 export function rememberAssetTask(key: string, task: TaskReceipt) {
   try {
-    sessionStorage.setItem(key, JSON.stringify({ taskId: task.taskId, projectId: task.projectId }));
+    const { taskId, projectId, sourceVersionId, capability } = task;
+    sessionStorage.setItem(key, JSON.stringify({ taskId, projectId, sourceVersionId, capability }));
     return true;
   } catch { return false; }
 }

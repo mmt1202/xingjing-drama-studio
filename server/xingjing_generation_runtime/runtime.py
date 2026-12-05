@@ -28,6 +28,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from server.xingjing_generation import GenerationRequest, GenerationTask, TaskStatus
+from server.xingjing_generation.creative_trace import CreativeTrace
 from server.xingjing_generation.lifecycle import (
     CallbackDisposition,
     Failure,
@@ -60,8 +61,10 @@ from server.xingjing_model_control.reservations import ModelRouteAdmission
 from server.xingjing_platform_persistence.persistence import ProjectRow
 
 from .artifact_storage import GeneratedArtifactStorageError, LocalGenerationArtifactStore
-from .creator_queue import CreatorQueue
+from .creator_queue import CreatorQueue, has_storyboard_trace
+from .higgsfield_gateway import HiggsfieldGenerationGateway
 from .input_assets import GenerationInputResolver, validate_input_media
+from .minimax_gateway import MiniMaxGenerationGateway
 from .native_image.credentials import ExactImageCredentialResolver, NativeImageConfigurationError
 from .native_image.executor import NativeImageExecutor
 from .provider_callback import GenerationProviderCallbackService, ProviderGeneratedOutput
@@ -130,6 +133,7 @@ class GenerationRuntime:
         session_factory: SessionFactory | None,
         context_resolver: TrustedContextResolver | None,
         provider_gateway: HttpGenerationProviderGateway | None = None,
+        provider_gateways: tuple[HttpGenerationProviderGateway, ...] = (),
         artifact_store: LocalGenerationArtifactStore | None = None,
         provider_callback_secret: str | None = None,
         provider_project_root: str | None = None,
@@ -147,7 +151,10 @@ class GenerationRuntime:
         self.repository = repository
         self._session_factory = session_factory
         self._context_resolver = context_resolver
-        self._provider_gateway = provider_gateway
+        self._provider_gateway = provider_gateway or next(iter(provider_gateways), None)
+        self._provider_gateways = {item.provider_id: item for item in provider_gateways}
+        if provider_gateway:
+            self._provider_gateways[provider_gateway.provider_id] = provider_gateway
         self._artifact_store = artifact_store
         self._provider_callback_secret = provider_callback_secret
         self._provider_project_root = provider_project_root
@@ -295,7 +302,7 @@ class GenerationRuntime:
                     region=str(record["region"]),
                     media_types=media,
                     capabilities=tuple(cast(list[str], record["capabilities"])),
-                    active=bool(self._provider_gateway and record["providerId"] == self._provider_gateway.provider_id),
+                    active=str(record["providerId"]) in self._provider_gateways,
                     successful_output_minor=cast(dict[str, int | None], record.get("pricing", {})).get(
                         "successfulOutputMinor"
                     ),
@@ -334,7 +341,22 @@ class GenerationRuntime:
                     ),
                 )
                 if (item.provider_id, item.model_id) in native_pairs
-                else replace(item, active=bool(gateway and gateway.provider_id == item.provider_id))
+                else replace(item, active=item.provider_id in self._provider_gateways)
+                for item in definitions
+            ]
+        for native_gateway in self._provider_gateways.values():
+            if not isinstance(native_gateway, (MiniMaxGenerationGateway, HiggsfieldGenerationGateway)):
+                continue
+            ready = await native_gateway.ready_catalog(context.workspace_id, records) if context else set()
+            ready_pairs = {
+                (str(record["providerId"]), str(record["providerModelName"]))
+                for record in records
+                if record["registryKey"] in ready
+            }
+            definitions = [
+                replace(item, active=(item.provider_id, item.model_id) in ready_pairs)
+                if item.provider_id == native_gateway.provider_id
+                else item
                 for item in definitions
             ]
         default = next(
@@ -371,9 +393,23 @@ class GenerationRuntime:
         )
 
     async def creator_services(
-        self, context: TrustedWorkspaceContext, media_type: str, capabilities: list[str]
+        self,
+        context: TrustedWorkspaceContext,
+        media_type: str,
+        capabilities: list[str],
+        *,
+        project_id: str | None = None,
+        model: str | None = None,
     ) -> list[dict[str, object]]:
+        from lib import ai_runtime
+
         availability = await self.read_model_availability(context)
+        selected_model = None
+        if project_id and ai_runtime.resolve_execution:
+            execution = await ai_runtime.resolve_execution(
+                media_type, project_id, options={"model": model} if model else {}, preview=True
+            )
+            selected_model = execution.get("model") if execution else None
         services: list[dict[str, object]] = []
         for capability in capabilities:
             offer: dict[str, object] = {
@@ -388,6 +424,7 @@ class GenerationRuntime:
                 not availability.submission_available
                 or not availability.callback_available
                 or not self._model_route_resolver
+                or (model is not None and selected_model is None)
             ):
                 continue
             try:
@@ -396,8 +433,8 @@ class GenerationRuntime:
                     workspace_id=context.workspace_id,
                     media_type=media_type,
                     capability=capability,
-                    requested_provider_id=None,
-                    requested_model_id=None,
+                    requested_provider_id=selected_model["provider"] if selected_model else None,
+                    requested_model_id=selected_model["model"] if selected_model else None,
                     parameters={},
                     acquire=False,
                     **(
@@ -433,16 +470,61 @@ class GenerationRuntime:
                 gateway.callback_available
                 and self._billing_policy
                 and self._provider_gateway
-                and self._provider_gateway.provider_id == route.provider_id
+                and route.provider_id in self._provider_gateways
             ):
                 continue
             offer.update(
                 available=True,
+                model=selected.display_name or route.model_id,
+                modelId=f"{route.provider_id}/{route.model_id}",
+                supportsRegionEdit=native and capability == "image_edit",
                 acceptsReferences=native or gateway.input_contract_available,
                 estimatedMinor=route.estimated_minor,
                 currency=route.currency,
                 successfulOutputMinor=route.successful_output_minor if native else None,
             )
+            if isinstance(self._provider_gateways.get(route.provider_id), MiniMaxGenerationGateway):
+                from lib.config.registry import model_info_for
+                from lib.video_backends.minimax import MiniMaxVideoBackend
+
+                info = model_info_for(route.provider_id, route.model_id)
+                if info is not None:
+                    offer["maxInputs"] = MiniMaxVideoBackend.video_capabilities_for_model(
+                        route.model_id
+                    ).max_reference_images
+                    offer["videoOptions"] = {
+                        "durations": info.supported_durations,
+                        "resolutions": info.resolutions,
+                        "aspectRatios": ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"],
+                        "defaultDuration": 5,
+                        "defaultResolution": "768p",
+                        "defaultAspectRatio": "9:16",
+                        "audioSwitch": "generate_audio" in info.capabilities,
+                    }
+            elif isinstance(self._provider_gateways.get(route.provider_id), HiggsfieldGenerationGateway):
+                from lib.config.registry import model_info_for
+                from lib.video_backends.higgsfield import ASPECT_RATIOS, HiggsfieldVideoBackend
+
+                info = model_info_for(route.provider_id, route.model_id)
+                if info is not None:
+                    offer["maxInputs"] = HiggsfieldVideoBackend.video_capabilities_for_model(
+                        route.model_id
+                    ).max_reference_images
+                    offer["videoOptions"] = {
+                        "durations": info.supported_durations,
+                        "resolutions": info.resolutions,
+                        "aspectRatios": list(ASPECT_RATIOS),
+                        "defaultDuration": 5,
+                        "defaultResolution": "720p",
+                        "defaultAspectRatio": "9:16",
+                        "audioSwitch": "generate_audio" in info.capabilities,
+                    }
+            elif native:
+                offer["maxInputs"] = 16
+            if capability in {"image_to_video", "video_extend"}:
+                offer["maxInputs"] = 1
+            if capability == "first_last_video":
+                offer["maxInputs"] = 2
         return services
 
     async def get_task(self, context: TrustedWorkspaceContext, project_id: str, task_id: str) -> GenerationTask:
@@ -451,16 +533,47 @@ class GenerationRuntime:
             raise TaskScopeNotFound()
         return task
 
+    async def completed_outputs(
+        self, context: TrustedWorkspaceContext, project_id: str, task_ids: set[str]
+    ) -> dict[str, GenerationTask]:
+        return await self._repository_or_raise().completed_outputs(context.workspace_id, project_id, task_ids)
+
+    async def asset_reference_impact(self, context: TrustedWorkspaceContext, project_id: str, asset_id: str):
+        from .reference_impact import reference_impact
+
+        if self._session_factory is None:
+            raise GenerationRuntimeUnavailable("GENERATION_RUNTIME_UNAVAILABLE")
+        async with self._session_factory() as session:
+            return await reference_impact(session, context, project_id, asset_id)
+
+    async def is_current_reference_version(
+        self, context: TrustedWorkspaceContext, project_id: str, asset_id: str, version_id: str
+    ) -> bool:
+        from server.xingjing_assets_persistence.repository import AssetRow
+
+        if self._session_factory is None:
+            raise GenerationRuntimeUnavailable("GENERATION_RUNTIME_UNAVAILABLE")
+        async with self._session_factory() as session:
+            asset = await session.get(AssetRow, (context.tenant_id, context.workspace_id, asset_id))
+            return bool(asset and asset.owner_project_id == project_id and asset.current_version_id == version_id)
+
     async def latest_character_image(
         self, context: TrustedWorkspaceContext, project_id: str, asset_id: str
     ) -> GenerationTask | None:
         return await self._repository_or_raise().latest_character_image(context.workspace_id, project_id, asset_id)
 
     async def character_artworks(
-        self, context: TrustedWorkspaceContext, project_id: str, asset_id: str, offset: int, limit: int
+        self,
+        context: TrustedWorkspaceContext,
+        project_id: str,
+        asset_id: str,
+        offset: int,
+        limit: int,
+        *,
+        capability: str | None = None,
     ) -> tuple[list[CharacterArtwork], int]:
         return await self._repository_or_raise().character_artworks(
-            context.workspace_id, project_id, asset_id, offset, limit
+            context.workspace_id, project_id, asset_id, offset, limit, capability=capability
         )
 
     async def find_asset_submission(
@@ -479,6 +592,82 @@ class GenerationRuntime:
         ):
             return None
         return task
+
+    async def import_creator_media(
+        self,
+        context: TrustedWorkspaceContext,
+        project_id: str,
+        upload_id: str,
+        *,
+        board_id: str = "",
+        shot_id: str = "",
+        parent_id: str | None = None,
+    ) -> GenerationTask:
+        from server.xingjing_creative_assistant.references import get_reference, resolve_verified_file
+        from server.xingjing_generation.contracts import MediaType
+
+        if self._artifact_store is None:
+            raise GenerationRuntimeUnavailable("GENERATION_ARTIFACT_STORAGE_UNAVAILABLE")
+        reference = await get_reference(context.workspace_id, project_id, context.actor_id, upload_id)
+        if not reference or reference.topic != "shot":
+            raise ValueError("GENERATION_INPUT_ASSET_NOT_ACCESSIBLE")
+        if parent_id:
+            parent, _ = await self.generated_artifact_file(context, project_id, parent_id)
+            if parent.media_type != reference.kind:
+                raise ValueError("GENERATION_INPUT_MEDIA_TYPE_INVALID")
+        source = await asyncio.to_thread(resolve_verified_file, self._artifact_store, reference)
+        identity = uuid5(
+            NAMESPACE_URL,
+            json.dumps([context.workspace_id, project_id, context.actor_id, board_id, shot_id, upload_id, parent_id]),
+        ).hex
+        task_id, asset_id = f"import-{identity}", f"media-{identity}"
+        request = GenerationRequest(
+            workspace_id=context.workspace_id,
+            project_id=project_id,
+            media_type=MediaType(reference.kind),
+            capability="media_import",
+            prompt=reference.name,
+            parameters={
+                **({"storyboard_id": board_id, "shot_id": shot_id} if board_id and shot_id else {}),
+                "source_upload_id": reference.id,
+                "creator_import": {"fileName": reference.name, "actorId": context.actor_id, "sourceId": parent_id},
+            },
+        )
+        existing = await self._repository_or_raise().get(context.workspace_id, project_id, task_id)
+        if existing:
+            return existing
+        stored = await self._artifact_store.import_project_file(
+            project_root=source.parent,
+            workspace_id=context.workspace_id,
+            project_id=project_id,
+            task_id=task_id,
+            asset_id=asset_id,
+            media_type=reference.kind,
+            source_path=source,
+        )
+        if stored.content_sha256 != reference.sha256:
+            raise ValueError("GENERATION_INPUT_ASSET_MEDIA_MISMATCH")
+        now = datetime.now(UTC)
+        task = GenerationTask.create(
+            task_id=task_id,
+            request=request,
+            idempotency_key=task_id,
+            created_at=now,
+            timeout_at=now + timedelta(seconds=1),
+        ).model_copy(update={"status": TaskStatus.SUCCEEDED, "completed_at": now, "output_asset_ids": (asset_id,)})
+        asset = GeneratedAsset(
+            asset_id,
+            context.workspace_id,
+            project_id,
+            task_id,
+            reference.kind,
+            stored.object_key,
+            stored.content_sha256,
+            stored.size_bytes,
+            {"mime_type": stored.mime_type, "source": "manual_import"},
+            now,
+        )
+        return await self._repository_or_raise().save_imported_media(task, asset)
 
     async def generated_assets(
         self, context: TrustedWorkspaceContext, project_id: str, task_id: str
@@ -624,7 +813,7 @@ class GenerationRuntime:
         if current.status is TaskStatus.RUNNING:
             if self._native_images and await self._native_images.state(context.workspace_id, project_id, task_id):
                 raise GenerationRuntimeUnavailable("GENERATION_NATIVE_CANCELLATION_UNAVAILABLE")
-            gateway = self._provider_or_raise()
+            gateway = self._provider_or_raise(current.resolved_provider_id)
             if not current.provider_job_id:
                 raise GenerationRuntimeUnavailable("GENERATION_PROVIDER_JOB_ID_MISSING")
             cancelling = cancel_task(current, at=datetime.now(UTC))
@@ -743,12 +932,22 @@ class GenerationRuntime:
             f"{context.workspace_id}:{idempotency_key}", project_id=project_id
         )
         # A lost response can be replayed even after the original job finishes.
-        if existing is None and previous.status not in {TaskStatus.FAILED, TaskStatus.TIMEOUT, TaskStatus.CANCELLED}:
-            if self._session_factory is None or not await self.creator_queue().can_restart(
-                context, project_id, task_id
+        if existing is None:
+            if has_storyboard_trace(previous) or (
+                self._session_factory is not None
+                and await self.creator_queue().has_storyboard_binding(context, project_id, previous)
             ):
-                raise ValueError("GENERATION_TASK_NOT_RETRYABLE")
-        retried = await self.submit(context, project_id, request, idempotency_key=idempotency_key)
+                if "shot.view" not in context.permissions:
+                    raise PermissionError("shot.view")
+                raise ValueError("GENERATION_SHOT_REVIEW_REQUIRED")
+            if previous.status not in {TaskStatus.FAILED, TaskStatus.TIMEOUT, TaskStatus.CANCELLED}:
+                if self._session_factory is None or not await self.creator_queue().can_restart(
+                    context, project_id, task_id
+                ):
+                    raise ValueError("GENERATION_TASK_NOT_RETRYABLE")
+        retried = await self.submit(
+            context, project_id, request, idempotency_key=idempotency_key, verify_persisted_uploads=True
+        )
         await self._repository_or_raise().append_audit(
             ImmutableAuditRecord(
                 audit_id=str(
@@ -768,6 +967,138 @@ class GenerationRuntime:
         )
         return retried
 
+    async def resolve_canvas_inputs(self, context: TrustedWorkspaceContext, project_id: str, draft):
+        from .free_canvas import canvas_inputs
+
+        if self._session_factory is None:
+            raise GenerationRuntimeUnavailable("GENERATION_RUNTIME_UNAVAILABLE")
+        return await canvas_inputs(
+            draft,
+            context,
+            project_id,
+            self._session_factory,
+            GenerationInputResolver(self._session_factory, self._artifact_store),
+        )
+
+    async def verify_shot_inputs(
+        self, context: TrustedWorkspaceContext, request: GenerationRequest, selections: list[dict[str, str]]
+    ) -> GenerationRequest:
+        resolved = await self.resolve_generation_inputs(context, request.project_id, request)
+        expected_media = "video" if request.capability == "video_extend" else "image"
+        if any(item.media_type != expected_media for item in resolved.resolved_input_assets):
+            raise ValueError("GENERATION_INPUT_MEDIA_TYPE_INVALID")
+        media = {item.asset_id: item for item in resolved.resolved_input_assets}
+        if any(
+            media[item.get("sourceAssetId", item["id"])].content_sha256 != item["mediaDigest"] for item in selections
+        ):
+            raise ValueError("GENERATION_INPUT_ASSET_MEDIA_MISMATCH")
+        return resolved
+
+    async def shot_image_choice(
+        self,
+        context: TrustedWorkspaceContext,
+        request: GenerationRequest,
+        preferred_version: str | None,
+        preferred_source: str | None = None,
+        *,
+        include_options: bool = False,
+    ) -> dict[str, object]:
+        from .shot_images import shot_image_choice
+
+        if self._session_factory is None:
+            raise GenerationRuntimeUnavailable("GENERATION_RUNTIME_UNAVAILABLE")
+        try:
+            return await shot_image_choice(
+                self._session_factory,
+                GenerationInputResolver(self._session_factory, self._artifact_store),
+                context,
+                request,
+                preferred_version,
+                preferred_source,
+                include_options=include_options,
+            )
+        except SQLAlchemyError as error:
+            raise GenerationRuntimeUnavailable("GENERATION_RUNTIME_UNAVAILABLE") from error
+
+    async def describe_creative_trace(
+        self,
+        context: TrustedWorkspaceContext,
+        request: GenerationRequest,
+        trace: CreativeTrace,
+        *,
+        validate_images: bool = False,
+    ) -> CreativeTrace:
+        """Resolve adapter defaults without admitting a task or reserving capacity."""
+        if self._model_route_resolver is None:
+            if validate_images:
+                raise GenerationRuntimeUnavailable("MODEL_ROUTE_CONTROL_UNAVAILABLE")
+            return trace
+        from lib import ai_runtime
+
+        provider_id, model_id = request.requested_provider_id, request.requested_model_id
+        native_enabled = bool(self._native_images and self._native_images.enabled)
+        try:
+            if ai_runtime.resolve_execution is not None:
+                execution = await ai_runtime.resolve_execution(
+                    request.media_type.value, request.project_id, options=request.ai_options, preview=True
+                )
+                selected = execution.get("model") if execution else None
+                if (
+                    isinstance(selected, dict)
+                    and isinstance(selected.get("provider"), str)
+                    and isinstance(selected.get("model"), str)
+                ):
+                    provider_id, model_id = selected["provider"], selected["model"]
+            route = await self._model_route_resolver.resolve(
+                tenant_id=context.tenant_id,
+                workspace_id=context.workspace_id,
+                capability=request.capability,
+                media_type=request.media_type.value,
+                requested_provider_id=provider_id,
+                requested_model_id=model_id,
+                parameters=request.provider_parameters(),
+                acquire=False,
+                queue_native_images=native_enabled and self._route_admission is not None,
+            )
+            if native_enabled and self._native_images and self._native_images.supports(route):
+                if validate_images:
+                    await self._native_images.admission(context, request, route)
+                actual = self._native_images.describe_creative_trace(request, trace)
+                actual["settings"]["model"] = route.model_id
+                return actual
+            gateway = self._provider_gateways.get(route.provider_id)
+            if isinstance(gateway, (MiniMaxGenerationGateway, HiggsfieldGenerationGateway)):
+                resolved = (
+                    request
+                    if validate_images
+                    else await self.resolve_generation_inputs(context, request.project_id, request)
+                )
+                if validate_images:
+                    await gateway.admission(context, resolved, route)
+                actual = gateway.describe_creative_trace(resolved, trace)
+                actual["settings"]["model"] = route.model_id
+                return actual
+            if validate_images:
+                if gateway is None or route.provider_id != gateway.provider_id:
+                    raise GenerationRuntimeUnavailable("MODEL_PROVIDER_ADAPTER_UNAVAILABLE")
+                gateway.validate_input_contract(request)
+            from server.xingjing_generation.shot_operations import shot_model_prompt
+
+            trace["settings"]["model"] = route.model_id
+            trace["effectivePrompt"] = shot_model_prompt(request)
+        except (
+            LookupError,
+            ValueError,
+            GenerationProviderGatewayError,
+            GenerationRuntimeUnavailable,
+            SQLAlchemyError,
+        ) as error:
+            if validate_images:
+                raise GenerationRuntimeUnavailable(str(error)) from error
+            # Keep the platform input visible if the workspace cannot resolve a provider yet.
+            return trace
+        return trace
+
     async def submit(
         self,
         context: TrustedWorkspaceContext,
@@ -775,9 +1106,18 @@ class GenerationRuntime:
         request: GenerationRequest,
         *,
         idempotency_key: str,
+        expected_quote: tuple[str, int, int | None] | None = None,
+        verify_persisted_uploads: bool = False,
     ) -> GenerationTask:
         if request.workspace_id != context.workspace_id or request.project_id != project_id:
             raise ValueError("GENERATION_REQUEST_SCOPE_MISMATCH")
+        from lib import ai_runtime
+
+        supplied_options = (
+            request.ai_options if request.ai_options is not None else ai_runtime.options_for(request.media_type.value)
+        )
+        if supplied_options:
+            request = request.model_copy(update={"ai_options": supplied_options})
         existing = await self._repository_or_raise().get_by_idempotency_scope(
             f"{context.workspace_id}:{idempotency_key}", project_id=project_id
         )
@@ -789,12 +1129,13 @@ class GenerationRuntime:
                     "requested_provider_id": request.requested_provider_id or existing.request.requested_provider_id,
                     "requested_model_id": request.requested_model_id or existing.request.requested_model_id,
                     "resolved_input_assets": existing.request.resolved_input_assets,
+                    "ai_execution": existing.request.ai_execution,
                 }
             )
             if replay != existing.request:
                 raise ValueError("IDEMPOTENCY_KEY_REUSED")
             return existing
-        if _has_routing_parameter(request.parameters):
+        if _has_routing_parameter(request.provider_parameters()):
             raise ValueError("INVALID_GENERATION_REQUEST")
         gateway = self._provider_gateway
         native_enabled = bool(self._native_images and self._native_images.enabled)
@@ -802,7 +1143,24 @@ class GenerationRuntime:
             raise GenerationRuntimeUnavailable("GENERATION_PROVIDER_SUBMISSION_UNAVAILABLE", submission_rejected=True)
         if self._session_factory is not None and not await self._project_exists(context, project_id):
             raise LookupError("PROJECT_NOT_FOUND")
-        request = await self._resolve_input_assets(context, project_id, request)
+        request = await self.resolve_generation_inputs(
+            context, project_id, request, verify_persisted_uploads=verify_persisted_uploads
+        )
+        if ai_runtime.resolve_execution is not None:
+            execution = request.ai_execution or await ai_runtime.resolve_execution(
+                request.media_type.value, project_id, options=supplied_options, request_key=f"media:{idempotency_key}"
+            )
+            if execution:
+                selected_model = execution["model"]
+                if not isinstance(selected_model, dict):
+                    raise ValueError("AI_MODEL_UNAVAILABLE")
+                request = request.model_copy(
+                    update={
+                        "ai_execution": execution,
+                        "requested_provider_id": selected_model["provider"],
+                        "requested_model_id": selected_model["model"],
+                    }
+                )
         if self._model_route_resolver is None:
             raise GenerationRuntimeUnavailable("MODEL_ROUTE_CONTROL_UNAVAILABLE", submission_rejected=True)
         try:
@@ -811,9 +1169,9 @@ class GenerationRuntime:
                 workspace_id=context.workspace_id,
                 capability=request.capability,
                 media_type=request.media_type.value,
-                requested_provider_id=None,
-                requested_model_id=None,
-                parameters=_route_parameters(request),
+                requested_provider_id=request.requested_provider_id,
+                requested_model_id=request.requested_model_id,
+                parameters=request.provider_parameters(),
                 acquire=self._route_admission is None,
                 **({"queue_native_images": True} if native_enabled and self._route_admission else {}),
             )
@@ -824,7 +1182,8 @@ class GenerationRuntime:
             if native_enabled and self._native_images and self._native_images.supports(route)
             else None
         )
-        if native is None and (gateway is None or route.provider_id != gateway.provider_id):
+        gateway = self._provider_gateways.get(route.provider_id)
+        if native is None and gateway is None:
             if self._route_admission is None:
                 await self._model_route_resolver.release(
                     provider_id=route.provider_id, model_id=route.model_id, succeeded=False
@@ -835,6 +1194,25 @@ class GenerationRuntime:
         )
         submission_preparer = None
         try:
+            pinned_price = request.ai_execution.get("pricing", {}) if request.ai_execution else {}
+            trace = request.parameters.get("canvas_creative_trace") or request.parameters.get(
+                "storyboard_creative_trace"
+            )
+            frozen = trace.get("settings") if isinstance(trace, dict) else None
+            if isinstance(frozen, dict) and frozen.get("model") and frozen["model"] != route.model_id:
+                raise GenerationRuntimeUnavailable("GENERATION_QUOTE_CHANGED", submission_rejected=True)
+            if (
+                isinstance(pinned_price, dict)
+                and pinned_price.get("pricingVersion")
+                and pinned_price["pricingVersion"] != route.pricing_version
+            ):
+                raise GenerationRuntimeUnavailable("GENERATION_QUOTE_CHANGED", submission_rejected=True)
+            if expected_quote is not None and expected_quote != (
+                route.currency,
+                route.estimated_minor,
+                route.successful_output_minor if native else None,
+            ):
+                raise GenerationRuntimeUnavailable("GENERATION_QUOTE_CHANGED", submission_rejected=True)
             if native:
                 submission_preparer = await native.admission(context, request, route)
             else:
@@ -842,18 +1220,23 @@ class GenerationRuntime:
                 assert gateway is not None
                 if request.input_asset_ids:
                     gateway.validate_input_contract(request)
+                if isinstance(gateway, (MiniMaxGenerationGateway, HiggsfieldGenerationGateway)):
+                    submission_preparer = await gateway.admission(context, request, route)
         except (NativeImageConfigurationError, GenerationProviderGatewayError, GenerationRuntimeUnavailable) as error:
             if self._route_admission is None:
                 await self._model_route_resolver.release(
                     provider_id=route.provider_id, model_id=route.model_id, succeeded=False
                 )
             raise GenerationRuntimeUnavailable(str(error), submission_rejected=True) from error
-        native_preparer = submission_preparer
+        native_preparer = submission_preparer if native else None
+        provider_preparer = submission_preparer if not native else None
         admission = self._route_admission
         if admission is not None:
 
             async def prepare(session: AsyncSession, task: GenerationTask) -> None:
                 release_key = f"generation:{task.task_id}"
+                if provider_preparer is not None:
+                    await provider_preparer(session, task)
                 if native_preparer is not None:
                     from .native_image.models import NativeImageExecutionRow
 
@@ -875,7 +1258,7 @@ class GenerationRuntime:
                     tenant_id=context.tenant_id,
                     release_key=release_key,
                     kind="native_image" if native_preparer is not None else "gateway",
-                    parameters=_route_parameters(task.request),
+                    parameters=task.request.provider_parameters(),
                 )
 
             submission_preparer = prepare
@@ -1022,7 +1405,6 @@ class GenerationRuntime:
         expected = self._provider_recovery_secret
         if not expected or not hmac.compare_digest(secret, expected):
             raise PermissionError("GENERATION_PROVIDER_RECOVERY_FORBIDDEN")
-        gateway = self._provider_or_raise()
         pending = await self._repository_or_raise().list_pending_provider_submissions(limit=limit)
         accepted = 0
         deferred = 0
@@ -1031,6 +1413,7 @@ class GenerationRuntime:
             submission_persisted = False
             reservation = await self._route_admission.task_reservation(queued) if self._route_admission else None
             try:
+                gateway = self._provider_or_raise(queued.request.requested_provider_id)
                 if self._model_route_resolver is None:
                     raise GenerationRuntimeUnavailable("MODEL_ROUTE_CONTROL_UNAVAILABLE")
                 tenant_id = await self._tenant_for_project(queued.request.workspace_id, queued.request.project_id)
@@ -1039,12 +1422,13 @@ class GenerationRuntime:
                 if queued.request.input_asset_ids:
                     gateway.validate_input_contract(queued.request)
                 try:
-                    await self._resolve_input_assets(
+                    await self.resolve_generation_inputs(
                         TrustedWorkspaceContext(
                             tenant_id, queued.request.workspace_id, "provider-recovery", queued.task_id, frozenset(), ""
                         ),
                         queued.request.project_id,
                         queued.request,
+                        verify_persisted_uploads=True,
                     )
                 except ValueError as error:
                     raise GenerationProviderGatewayError(str(error)) from error
@@ -1060,7 +1444,7 @@ class GenerationRuntime:
                         media_type=queued.request.media_type.value,
                         requested_provider_id=queued.request.requested_provider_id,
                         requested_model_id=queued.request.requested_model_id,
-                        parameters=_route_parameters(queued.request),
+                        parameters=queued.request.provider_parameters(),
                         acquire=True,
                     )
                     if route.provider_id != gateway.provider_id:
@@ -1266,6 +1650,20 @@ class GenerationRuntime:
             received_at=received_at,
         )
         if result.disposition is CallbackDisposition.APPLIED:
+            if current.request.ai_execution:
+                from lib import ai_runtime
+
+                if ai_runtime.record_execution:
+                    await ai_runtime.record_execution(
+                        current.request.ai_execution,
+                        status=outcome,
+                        call={
+                            "provider": current.resolved_provider_id,
+                            "model": current.resolved_model_id,
+                            "taskId": current.task_id,
+                            "status": outcome,
+                        },
+                    )
             await self._release_task_route(current, succeeded=outcome == "succeeded")
             await self._repository_or_raise().append_provider_evidence(
                 ProviderCallEvidence(
@@ -1302,6 +1700,9 @@ class GenerationRuntime:
     async def start(self) -> None:
         if self._native_images:
             await self._native_images.start()
+        for gateway in self._provider_gateways.values():
+            if isinstance(gateway, (MiniMaxGenerationGateway, HiggsfieldGenerationGateway)):
+                await gateway.start(self)
         if self.unavailable_code is None and self._timeout_sweeper is None:
             self._timeout_sweeper = asyncio.create_task(self._timeout_sweeper_loop())
 
@@ -1321,7 +1722,7 @@ class GenerationRuntime:
         expired_at = at or datetime.now(UTC)
         tasks = await self._repository_or_raise().list_overdue_tasks(at=expired_at, limit=limit)
         completed = 0
-        provider_jobs: list[str] = []
+        provider_jobs: list[tuple[HttpGenerationProviderGateway, str]] = []
         for current in tasks:
             if self._route_admission:
                 reservation = await self._route_admission.task_reservation(current)
@@ -1340,8 +1741,9 @@ class GenerationRuntime:
                 )
             except VersionConflict:
                 continue
-            if current.provider_job_id:
-                provider_jobs.append(current.provider_job_id)
+            selected_gateway = self._provider_gateways.get(current.resolved_provider_id or "")
+            if current.provider_job_id and selected_gateway:
+                provider_jobs.append((selected_gateway, current.provider_job_id))
             await self._release_task_route(current, succeeded=False)
             await self._repository_or_raise().append_audit(
                 ImmutableAuditRecord(
@@ -1361,10 +1763,10 @@ class GenerationRuntime:
             completed += 1
         if provider_jobs and self._provider_gateway is not None:
             results = await asyncio.gather(
-                *(self._provider_gateway.cancel(job_id) for job_id in provider_jobs),
+                *(selected_gateway.cancel(job_id) for selected_gateway, job_id in provider_jobs),
                 return_exceptions=True,
             )
-            for job_id, result in zip(provider_jobs, results, strict=True):
+            for (_, job_id), result in zip(provider_jobs, results, strict=True):
                 if isinstance(result, Exception):
                     logger.warning("M06 provider cancellation failed after timeout: job_id=%s error=%s", job_id, result)
         return completed
@@ -1380,6 +1782,9 @@ class GenerationRuntime:
     async def close(self) -> None:
         if self._native_images:
             await self._native_images.close()
+        for gateway in self._provider_gateways.values():
+            if isinstance(gateway, (MiniMaxGenerationGateway, HiggsfieldGenerationGateway)):
+                await gateway.close()
         if self._timeout_sweeper is not None:
             self._timeout_sweeper.cancel()
             with suppress(asyncio.CancelledError):
@@ -1395,10 +1800,11 @@ class GenerationRuntime:
             raise GenerationRuntimeUnavailable(self.unavailable_code or "GENERATION_RUNTIME_UNAVAILABLE")
         return self.repository
 
-    def _provider_or_raise(self) -> HttpGenerationProviderGateway:
-        if self._provider_gateway is None:
+    def _provider_or_raise(self, provider_id: str | None = None) -> HttpGenerationProviderGateway:
+        gateway = self._provider_gateways.get(provider_id) if provider_id else self._provider_gateway
+        if gateway is None:
             raise GenerationRuntimeUnavailable("GENERATION_PROVIDER_SUBMISSION_UNAVAILABLE")
-        return self._provider_gateway
+        return gateway
 
     def _billing_policy_or_raise(self) -> GenerationBillingPolicy:
         if self._billing_policy is None:
@@ -1578,8 +1984,13 @@ class GenerationRuntime:
             raise TaskScopeNotFound()
         return str(tenant_id)
 
-    async def _resolve_input_assets(
-        self, context: TrustedWorkspaceContext, project_id: str, request: GenerationRequest
+    async def resolve_generation_inputs(
+        self,
+        context: TrustedWorkspaceContext,
+        project_id: str,
+        request: GenerationRequest,
+        *,
+        verify_persisted_uploads: bool = False,
     ) -> GenerationRequest:
         if not request.input_asset_ids:
             validate_input_media(request)
@@ -1588,7 +1999,7 @@ class GenerationRuntime:
             raise GenerationRuntimeUnavailable(self.unavailable_code or "GENERATION_RUNTIME_UNAVAILABLE")
         try:
             return await GenerationInputResolver(self._session_factory, self._artifact_store).resolve(
-                context, project_id, request
+                context, project_id, request, verify_persisted_uploads=verify_persisted_uploads
             )
         except SQLAlchemyError as error:
             raise GenerationRuntimeUnavailable("GENERATION_RUNTIME_UNAVAILABLE") from error
@@ -1647,6 +2058,36 @@ def create_production_generation_runtime(
     repository = SqlAlchemyGenerationTaskRepository(
         factory, budget_guard=BudgetAdmissionService(), release_guard=admission.guard_billing_release
     )
+    native_video_gateways: list[HttpGenerationProviderGateway] = []
+    enabled_video_gateways = [
+        adapter
+        for flag, adapter in (
+            ("XINGJING_M06_MINIMAX_ENABLED", MiniMaxGenerationGateway),
+            ("XINGJING_M06_HIGGSFIELD_ENABLED", HiggsfieldGenerationGateway),
+        )
+        if os.environ.get(flag, "").strip().lower() == "true"
+    ]
+    if enabled_video_gateways:
+        if provider_gateway and provider_gateway.provider_id in {
+            adapter.provider_id for adapter in enabled_video_gateways
+        }:
+            return _unavailable_runtime("GENERATION_MINIMAX_GATEWAY_CONFLICT")
+        if artifact_store is None or not provider_project_root or not callback_secret:
+            return _unavailable_runtime("GENERATION_ARTIFACT_STORAGE_UNAVAILABLE")
+        from lib.db.engine import get_database_url
+
+        if get_database_url() != url:
+            return _unavailable_runtime("GENERATION_NATIVE_SHARED_DATABASE_REQUIRED")
+        try:
+            grants = ExactImageCredentialResolver.parse_grants(
+                os.environ.get("XINGJING_M06_NATIVE_CREDENTIAL_GRANTS", "")
+            )
+        except NativeImageConfigurationError as error:
+            return _unavailable_runtime(str(error))
+        native_video_gateways = [
+            adapter(factory, artifact_store, Path(provider_project_root), grants, callback_secret)
+            for adapter in enabled_video_gateways
+        ]
     native_images = None
     if artifact_store is not None:
         native_enabled = os.environ.get("XINGJING_M06_NATIVE_IMAGE_ENABLED", "").strip().lower() == "true"
@@ -1689,6 +2130,7 @@ def create_production_generation_runtime(
         session_factory=factory,
         context_resolver=context_resolver or TrustedWorkspaceContextResolver(PlatformSessionGateway()),
         provider_gateway=provider_gateway,
+        provider_gateways=tuple(native_video_gateways),
         artifact_store=artifact_store,
         provider_callback_secret=callback_secret or None,
         provider_project_root=provider_project_root or None,
@@ -1733,29 +2175,6 @@ def _has_routing_parameter(value: object) -> bool:
     if isinstance(value, list):
         return any(_has_routing_parameter(child) for child in value)
     return False
-
-
-def _route_parameters(request: GenerationRequest) -> dict[str, object]:
-    orchestration = {
-        "asset_id",
-        "source_version_id",
-        "source_content_sha256",
-        "asset_operation",
-        "cover_plan_id",
-        "storyboard_id",
-        "storyboard_version",
-        "shot_id",
-        "prompt_template_id",
-        "prompt_model_adapter_version",
-        "retry_of_task_id",
-    }
-    if request.media_type.value == "image":
-        orchestration.add("duration_ms")
-    if request.capability in {"character_turnaround", "character_expressions"}:
-        orchestration.add("items")
-    if request.capability == "character_turnaround":
-        orchestration.add("direction")
-    return {key: value for key, value in request.parameters.items() if key not in orchestration}
 
 
 def _provider_from_environment(

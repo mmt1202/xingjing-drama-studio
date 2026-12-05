@@ -7,6 +7,25 @@ export class AuthenticatedMediaError extends Error {
 }
 interface MediaState { key: string; url?: string; mimeType?: string; error?: unknown }
 
+export async function fetchProjectMedia(source: string, workspaceId: string | undefined, projectId: string,
+  token: string | null, fetcher: typeof fetch, signal: AbortSignal) {
+  if (!token || !workspaceId || !projectId || getToken() !== token) throw new AuthenticatedMediaError(401, "MEDIA_SESSION_REQUIRED");
+  const url = new URL(source, window.location.origin);
+  if (url.origin !== window.location.origin || !url.pathname.startsWith("/api/v1/") || url.username || url.password || url.searchParams.has("token")) {
+    throw new AuthenticatedMediaError(400, "MEDIA_SOURCE_INVALID");
+  }
+  const response = await fetcher(url.href, {
+    signal, cache: "no-store", credentials: "same-origin", redirect: "error",
+    headers: { Authorization: `Bearer ${token}`, "X-Workspace-Id": workspaceId, "X-Project-Id": projectId, Accept: "image/*,video/*,audio/*,application/octet-stream" },
+  });
+  if (!response.ok) throw new AuthenticatedMediaError(response.status, "MEDIA_READ_FAILED");
+  const blob = await response.blob();
+  signal.throwIfAborted();
+  if (getToken() !== token) throw new AuthenticatedMediaError(401, "MEDIA_SESSION_CHANGED");
+  if (!blob.size || /^(application\/json|text\/html)(?:;|$)/i.test(blob.type)) throw new AuthenticatedMediaError(502, "MEDIA_RESPONSE_INVALID");
+  return blob;
+}
+
 export function useAuthenticatedMedia({ source, workspaceId, projectId }: { source: string; workspaceId?: string; projectId: string }) {
   const token = useAuthStore((state) => state.token);
   const sessionEpoch = useAuthStore((state) => state.sessionEpoch);
@@ -25,15 +44,8 @@ export function useAuthenticatedMedia({ source, workspaceId, projectId }: { sour
     }
     window.addEventListener("storage", sessionChanged);
     void Promise.resolve().then(async () => {
-      if (!token || !workspaceId || !projectId || getToken() !== token) throw new AuthenticatedMediaError(401, "MEDIA_SESSION_REQUIRED");
-      const url = new URL(source, window.location.origin);
-      if (url.origin !== window.location.origin || !url.pathname.startsWith("/api/v1/") || url.username || url.password || url.searchParams.has("token")) throw new AuthenticatedMediaError(400, "MEDIA_SOURCE_INVALID");
-      const response = await fetcher(url.href, { signal: controller.signal, cache: "no-store", credentials: "same-origin", redirect: "error", headers: { Authorization: `Bearer ${token}`, "X-Workspace-Id": workspaceId, "X-Project-Id": projectId, Accept: "image/*,video/*,audio/*,application/octet-stream" } });
-      if (!response.ok) throw new AuthenticatedMediaError(response.status, "MEDIA_READ_FAILED");
-      const blob = await response.blob();
+      const blob = await fetchProjectMedia(source, workspaceId, projectId, token, fetcher, controller.signal);
       if (controller.signal.aborted) return;
-      if (getToken() !== token) throw new AuthenticatedMediaError(401, "MEDIA_SESSION_CHANGED");
-      if (!blob.size || /^(application\/json|text\/html)(?:;|$)/i.test(blob.type)) throw new AuthenticatedMediaError(502, "MEDIA_RESPONSE_INVALID");
       objectUrl = URL.createObjectURL(blob);
       setState({ key, url: objectUrl, mimeType: blob.type });
     }).catch((error: unknown) => { if (!controller.signal.aborted) { release(); setState({ key, error }); } });

@@ -73,6 +73,10 @@ export interface SubtitleLine {
   endMs: number;
   text: string;
   sourceLineId?: string;
+  source?: {
+    shotId: string; shotNo: string; storyboardId: string; line: number;
+    scriptVersionId?: string; anchor?: import("@/xingjing_assets_storyboard/contracts").ShotSourceAnchor;
+  };
 }
 
 export interface LipSyncVersion {

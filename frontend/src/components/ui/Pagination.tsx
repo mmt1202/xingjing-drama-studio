@@ -64,12 +64,12 @@ function JumpToPage({ current, pages, compact, disabled, select }: { current: nu
     select(page);
   }
   return <>
-    <button type="button" ref={anchor} className={compact ? "xj-page-compact" : "xj-page-jump"} disabled={disabled}
+    <button type="button" ref={anchor} className={compact ? "xj-page-compact xj-dropdown-trigger" : "xj-page-jump xj-dropdown-trigger"} disabled={disabled}
       aria-label={compact ? t("position", { page: current, pages }) : t("jump")} aria-haspopup="dialog" aria-expanded={open && !disabled} aria-controls={open && !disabled ? id : undefined}
       onClick={() => open ? close() : setOpen(true)}>
       {compact ? <><strong>{current}</strong><span>/ {pages}</span></> : t("jump")}<ChevronDown size={13} aria-hidden="true" />
     </button>
-    <Popover open={open && !disabled} onClose={close} anchorRef={anchor} width="w-auto" className="rounded-xl border border-violet-200/20 shadow-xl" align="end" placement="top-end">
+    <Popover open={open && !disabled} onClose={close} anchorRef={anchor} width="w-auto" className="xj-dropdown-panel" backgroundColor="var(--xj-dropdown-surface)" align="end" placement="top-end">
       <div className="xj-page-picker" id={id} role="dialog" aria-label={t("jump")}>
         <label htmlFor={id + "-number"}>{t("input", { pages })}</label>
         <div><input id={id + "-number"} ref={focusField} type="number" inputMode="numeric" min={1} max={pages} step={1} required

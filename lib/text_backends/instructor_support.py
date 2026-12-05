@@ -272,6 +272,7 @@ async def generate_structured_via_instructor_async(
     max_tokens: int | None = None,
     token_param: TokenParam = "max_tokens",
     provider: str = "",
+    extra_kwargs: dict | None = None,
 ) -> tuple[str, int | None, int | None]:
     """通过 Instructor 生成结构化输出（异步版，供 OpenAI AsyncOpenAI 使用）。
 
@@ -287,6 +288,7 @@ async def generate_structured_via_instructor_async(
             "请传入 openai.OpenAI 或 openai.AsyncOpenAI 实例"
         )
     extra: dict = {token_param: max_tokens} if max_tokens is not None else {}
+    extra.update(extra_kwargs or {})
     try:
         result, completion = await patched.chat.completions.create_with_completion(  # type: ignore[misc]
             model=model,
@@ -454,6 +456,7 @@ async def instructor_fallback_async(
     provider: str,
     max_tokens: int | None = None,
     token_param: TokenParam = "max_tokens",
+    extra_kwargs: dict | None = None,
 ):
     """异步 Instructor 降级路径。
 
@@ -480,6 +483,7 @@ async def instructor_fallback_async(
                     max_tokens=max_tokens,
                     token_param=token_param,
                     provider=provider,
+                    extra_kwargs=extra_kwargs,
                 )
                 break
             except Exception as exc:
@@ -506,6 +510,7 @@ async def instructor_fallback_async(
     }
     if max_tokens is not None:
         create_kwargs[token_param] = max_tokens
+    create_kwargs.update(extra_kwargs or {})
     response = await client.chat.completions.create(**create_kwargs)
     usage = getattr(response, "usage", None)
     choice = response.choices[0]

@@ -5,6 +5,8 @@ import { Pagination } from "@/components/ui/Pagination";
 import { ReferencePreview } from "@/xingjing_assets_storyboard/AssetReferenceGeneration";
 import { canRetryTask, type GenerationTask, type GenerationTaskDetail, type GenerationTaskFilters, type GenerationWorkspaceScope, type ProductionAction, type ProductionGroup, type ProductionState } from "./contracts";
 import { useQueueText } from "./queue-i18n";
+import { useMiniMaxText } from "./minimax-i18n";
+import { useHiggsfieldText } from "./higgsfield-i18n";
 import "./production-queue.css";
 
 export const PRODUCTION_PAGE_SIZE = 12;
@@ -38,6 +40,7 @@ function presentation(task: GenerationTask, t: Translate) {
   let type = capabilities.includes(task.request.capability) ? t(task.request.capability) : t(isImage ? "imageJob" : "videoJob");
   if (info?.kind === "reference") type = t(info.assetKind === "character" ? "characterRef" : "reference");
   if (info?.kind === "shot") type = t(isImage ? "shotImage" : "shotVideo");
+  if (task.request.capability === "media_import") type = t("media_import");
   const title = info?.shot
     ? [info.episode && t("episode", { number: info.episode }), t("shot", { number: info.shot })].filter(Boolean).join(" · ")
     : info?.subject ? [info.subject, type].join(" · ") : type;
@@ -65,7 +68,9 @@ function Cost({ billing }: { billing: GenerationTaskDetail["billing"] }) {
     <div key={key}><dt>{t(String(key))}</dt><dd>{formatter.format(Number(value) / divisor)}</dd></div>)}</dl>;
 }
 
-function Actions({ task, state, busy, onAction }: { task: GenerationTask; state: ProductionState; busy: boolean; onAction: (action: ProductionAction) => void }) {
+function Actions({ task, state, busy, onAction, reviewShotHref }: {
+  task: GenerationTask; state: ProductionState; busy: boolean; onAction: (action: ProductionAction) => void; reviewShotHref?: string;
+}) {
   const { t } = useQueueText();
   const [confirming, setConfirming] = useState(false);
   const info = task.creator;
@@ -76,6 +81,10 @@ function Actions({ task, state, busy, onAction }: { task: GenerationTask; state:
     running: action === "stop_waiting" ? "sentHelp" : "submittedHelp", cancelling: "cancellingHelp",
     cancelled: "cancelledHelp", retrying: "queuedHelp", failed: "failedHelp", timeout: "timeoutHelp",
   };
+  if (reviewShotHref) return <section className="xj-production-action">
+    <p>{t(state === "waiting_stopped" ? "stoppedHelp" : "reviewShotHelp")}</p>
+    <a className="xj-production-action-button mt-3 gap-1.5" href={reviewShotHref}>{t("reviewShot")} <ArrowUpRight size={14} aria-hidden="true" /></a>
+  </section>;
   if (!action && !help[state]) return null;
   const repeatOriginal = state === "waiting_stopped" && action === "retry";
   const confirmLabel = action === "stop_waiting" ? "confirmStop" : action === "cancel" ? "confirmCancel" : "confirmRetry";
@@ -99,6 +108,8 @@ function Detail({ detail, scope, busy, onClose, onAction, onChoose }: {
 }) {
   const { t, i18n } = useQueueText();
   const { task, progress } = detail;
+  const { t: miniMaxText } = useMiniMaxText();
+  const { t: higgsfieldText } = useHiggsfieldText();
   const { title, brief } = presentation(task, t);
   const info = task.creator;
   const state = info?.state ?? task.status;
@@ -107,11 +118,15 @@ function Detail({ detail, scope, busy, onClose, onAction, onChoose }: {
   const sourcePage = !board ? "asset-editor" : info?.kind === "character_expressions" ? "asset-expressions" : "asset-turnaround";
   const drawing = sourcePage === "asset-turnaround" && state === "waiting_stopped"
     ? `?drawing=${info?.kind === "reference" ? "reference" : "sheet"}` : "";
+  const reviewShotHref = info?.sourceShot && (["waiting_stopped", "failed", "timeout", "cancelled"].includes(state))
+    ? `${scopePath}/storyboard?${new URLSearchParams(info.sourceShot)}` : undefined;
   return <aside className="xj-production-panel xj-production-detail" aria-label={t("detail")}>
     <div className="xj-production-detail-top"><span>{t("detail")}</span><button type="button" className="xj-production-icon" onClick={onClose} aria-label={t("close")}><X size={17} /></button></div>
     <h2 tabIndex={-1}>{title}</h2><StateBadge state={state} />
+    {task.failure?.code.startsWith("GENERATION_HIGGSFIELD_") ? <p role="status" className="xj-production-muted">{higgsfieldText(task.failure.code)}</p> : null}
+    {task.failure?.code.startsWith("GENERATION_MINIMAX_") ? <p role="status" className="xj-production-muted">{miniMaxText(task.failure.code)}</p> : null}
     {info?.sourceAssetId && <a className="xj-production-source" href={`${scopePath}/${sourcePage}/${encodeURIComponent(info.sourceAssetId)}${drawing}`}>{t(drawing && info.canRetry ? "editOnBoard" : board ? "openBoard" : "openAsset")} <ArrowUpRight size={14} /></a>}
-    <Actions key={`${task.task_id}:${state}:${info?.action}`} task={task} state={state} busy={busy} onAction={onAction} />
+    <Actions key={`${task.task_id}:${state}:${info?.action}`} task={task} state={state} busy={busy} onAction={onAction} reviewShotHref={reviewShotHref} />
     {state === "queued" && progress.queue_position != null && <p className="xj-production-muted">{t("queuePlace", { number: progress.queue_position })}</p>}
     {progress.latest && state === "running" && <div className="xj-production-progress"><label htmlFor="xj-production-progress">{t("progress")} · {progress.latest.percent}%</label><progress id="xj-production-progress" max={100} value={progress.latest.percent} /></div>}
     {detail.generatedAssets.length > 0 && <section className="xj-production-section"><h3>{t("result")}</h3>{detail.generatedAssets.map((asset, index) => {

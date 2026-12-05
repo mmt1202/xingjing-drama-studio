@@ -167,6 +167,7 @@ class GeneratedAssetMediaVersionCatalog:
                         select(
                             audio_tracks.c.id.label("track_id"),
                             audio_tracks.c.title,
+                            audio_tracks.c.episode_number,
                             audio_tracks.c.project_id,
                             audio_tracks.c.track_kind,
                             audio_track_versions.c.id.label("version_id"),
@@ -203,6 +204,7 @@ class GeneratedAssetMediaVersionCatalog:
                         select(
                             subtitle_tracks.c.id.label("track_id"),
                             subtitle_tracks.c.title,
+                            subtitle_tracks.c.episode_number,
                             subtitle_tracks.c.project_id,
                             subtitle_track_versions.c.id.label("version_id"),
                             subtitle_track_versions.c.created_at,
@@ -304,6 +306,7 @@ class GeneratedAssetMediaVersionCatalog:
                     select(
                         audio_tracks.c.id.label("track_id"),
                         audio_tracks.c.title,
+                        audio_tracks.c.episode_number,
                         audio_tracks.c.project_id,
                         audio_tracks.c.track_kind,
                         audio_track_versions.c.id.label("version_id"),
@@ -342,6 +345,7 @@ class GeneratedAssetMediaVersionCatalog:
                     select(
                         subtitle_tracks.c.id.label("track_id"),
                         subtitle_tracks.c.title,
+                        subtitle_tracks.c.episode_number,
                         subtitle_tracks.c.project_id,
                         subtitle_track_versions.c.id.label("version_id"),
                         subtitle_track_versions.c.created_at,
@@ -477,9 +481,16 @@ class GeneratedAssetMediaVersionCatalog:
             or duration_ms <= 0
         ):
             return None
+        clips = payload.get("clips", [])
+        first_clip = clips[0] if isinstance(clips, list) and clips and isinstance(clips[0], dict) else {}
+        start = first_clip.get("episodeStartMs")
+        link = first_clip.get("source")
         return SourceMediaVersion(
             asset_id=str(row["track_id"]),
             title=row.get("title"),
+            episode_number=row.get("episode_number"),
+            episode_start_ms=start if type(start) is int and start >= 0 else 0,
+            shot_id=link.get("shotId") if isinstance(link, dict) and isinstance(link.get("shotId"), str) else None,
             version_id=str(row["version_id"]),
             tenant_id=tenant_id,
             workspace_id=workspace_id,
@@ -523,6 +534,7 @@ class GeneratedAssetMediaVersionCatalog:
         return SourceMediaVersion(
             asset_id=str(row["track_id"]),
             title=row.get("title"),
+            episode_number=row.get("episode_number"),
             version_id=str(row["version_id"]),
             tenant_id=tenant_id,
             workspace_id=workspace_id,
@@ -602,6 +614,7 @@ class EditingRuntime:
             render_input_validator=self.validate_render_input,
             final_selection_service=selection_service,
             render_unavailable_code=render_unavailable_code,
+            review_copy=storage.review_copy,
         )
 
     def router(self) -> APIRouter:

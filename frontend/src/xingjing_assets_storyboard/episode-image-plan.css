@@ -1,0 +1,26 @@
+.xj-episode-image-plan > p { margin-top: 1rem; color: var(--lib-muted); }
+.xj-episode-image-rows { list-style: none; margin: .7rem 0; padding: 0; }
+.xj-episode-image-row { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: .6rem 1rem; padding: .85rem .65rem; border-bottom: 1px solid var(--lib-line); }
+.xj-episode-image-title { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem .65rem; }
+.xj-episode-image-title h4 { font-size: .98rem; font-weight: 650; }
+.xj-episode-image-title input { width: 18px; height: 18px; accent-color: var(--lib-accent); }
+.xj-episode-image-row p { margin: .35rem 0; font-size: .82rem; color: var(--lib-muted); }
+.xj-episode-image-row summary { width: fit-content; cursor: pointer; color: var(--lib-accent); font-size: .8rem; }
+.xj-episode-image-row details ul { display: grid; gap: .35rem; margin-top: .4rem; padding-left: 1rem; }
+.xj-episode-image-row details li { display: flex; align-items: baseline; gap: .65rem; }
+.xj-episode-image-row details small { color: var(--lib-muted); }
+.xj-episode-image-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.xj-episode-reuse-dialog { width: min(620px, calc(100vw - 2rem)); }
+.xj-episode-reuse-body { display: grid; gap: .9rem; padding: 1rem 1.2rem; }
+.xj-episode-reuse-body > blockquote { padding-inline-start: .8rem; border-inline-start: 2px solid var(--lib-line); }
+.xj-episode-reuse-body > p,
+.xj-episode-reuse-body > blockquote,
+.xj-episode-reuse-list small { color: var(--lib-muted); font-size: .85rem; }
+.xj-episode-reuse-list { display: grid; gap: .6rem; list-style: none; padding: 0; }
+.xj-episode-reuse-list li { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: start; gap: .9rem; padding: .65rem; border: 1px solid var(--lib-line); border-radius: .6rem; }
+.xj-episode-reuse-list .xj-review-preview { height: 100px; }
+.xj-episode-reuse-list .xj-review-image { max-height: 100px; }
+.xj-episode-reuse-list label { display: flex; align-items: baseline; gap: .5rem; }
+.xj-episode-reuse-list input { accent-color: var(--lib-accent); }
+.xj-episode-reuse-list li p { margin-top: .35rem; font-size: .85rem; overflow-wrap: anywhere; }
+.xj-episode-reuse-dialog footer { flex-wrap: wrap; gap: .5rem; }

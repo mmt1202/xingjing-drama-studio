@@ -8,7 +8,9 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Self, cast
 
+from .directions import ShotDirections
 from .errors import ContractViolation
+from .reference_clips import ReferenceClip
 
 
 class AssetKind(StrEnum):
@@ -108,6 +110,7 @@ class ShotReplacement:
     reason: str
     actor_id: str
     replaced_at: datetime
+    media_type: str | None = None
 
     def __post_init__(self) -> None:
         _require_text(self.replacement_id, "REPLACEMENT_ID_REQUIRED")
@@ -115,6 +118,8 @@ class ShotReplacement:
         _require_text(self.reason, "REPLACEMENT_REASON_REQUIRED")
         _require_text(self.actor_id, "ACTOR_ID_REQUIRED")
         _require_aware(self.replaced_at)
+        if self.media_type not in {None, "image", "video"}:
+            raise ContractViolation("GENERATION_MEDIA_TYPE_INVALID")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -124,6 +129,7 @@ class ShotReplacement:
             "reason": self.reason,
             "actor_id": self.actor_id,
             "replaced_at": _datetime_text(self.replaced_at),
+            **({"media_type": self.media_type} if self.media_type else {}),
         }
 
     @classmethod
@@ -135,6 +141,105 @@ class ShotReplacement:
             reason=_string(value, "reason"),
             actor_id=_string(value, "actor_id"),
             replaced_at=_datetime(value, "replaced_at"),
+            media_type=_optional_string(value, "media_type"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ShotSourceAnchor:
+    """Paragraph coordinates in the exact script version pinned by the board."""
+
+    scene_id: str
+    scene_title: str
+    paragraph_id: str
+    kind: str
+    text: str
+    start: int
+    end: int
+    heading_start: int | None = None
+    heading_text: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.scene_id or not self.paragraph_id or self.kind not in {"dialogue", "action", "narration"}:
+            raise ContractViolation("INVALID_SHOT_SOURCE_ANCHOR")
+        if self.start < 0 or self.end <= self.start or self.end - self.start != len(self.text):
+            raise ContractViolation("INVALID_SHOT_SOURCE_RANGE")
+        if (self.heading_text is None) != (self.heading_start is None) or (
+            self.heading_start is not None
+            and (
+                self.heading_start < 0
+                or not self.heading_text
+                or self.heading_start + len(self.heading_text) > self.start
+            )
+        ):
+            raise ContractViolation("INVALID_SHOT_SOURCE_RANGE")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "scene_id": self.scene_id,
+            "scene_title": self.scene_title,
+            "paragraph_id": self.paragraph_id,
+            "kind": self.kind,
+            "text": self.text,
+            "start": self.start,
+            "end": self.end,
+            **({"heading_start": self.heading_start, "heading_text": self.heading_text} if self.heading_text else {}),
+        }
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, object]) -> Self:
+        return cls(
+            _string(value, "scene_id"),
+            _string(value, "scene_title"),
+            _string(value, "paragraph_id"),
+            _string(value, "kind"),
+            _string(value, "text"),
+            _integer(value, "start"),
+            _integer(value, "end"),
+            _integer(value, "heading_start") if "heading_start" in value else None,
+            _string(value, "heading_text") if "heading_text" in value else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ShotContinuityChange:
+    subject: str
+    attribute: str
+    value: str
+    effective_from: str
+    paragraph_id: str
+    evidence: str
+
+    def __post_init__(self) -> None:
+        if self.effective_from not in {"thisShot", "afterShot"}:
+            raise ContractViolation("STORYBOARD_CONTINUITY_INVALID")
+        for text, limit in (
+            (self.subject, 128),
+            (self.attribute, 64),
+            (self.value, 600),
+            (self.paragraph_id, 128),
+            (self.evidence, 600),
+        ):
+            if not text.strip() or len(text) > limit:
+                raise ContractViolation("STORYBOARD_CONTINUITY_INVALID")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "subject": self.subject,
+            "attribute": self.attribute,
+            "value": self.value,
+            "effective_from": self.effective_from,
+            "paragraph_id": self.paragraph_id,
+            "evidence": self.evidence,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, object]) -> Self:
+        return cls(
+            *(
+                _string(value, field)
+                for field in ("subject", "attribute", "value", "effective_from", "paragraph_id", "evidence")
+            )
         )
 
 
@@ -161,6 +266,11 @@ class Shot:
     prompt_model_adapter_version: str | None = None
     generation_task_id: str | None = None
     generation_submission: dict[str, object] | None = None
+    source_anchors: tuple[ShotSourceAnchor, ...] = ()
+    continuity_changes: tuple[ShotContinuityChange, ...] = ()
+    production_directions: ShotDirections | None = None
+    imported_media_task_ids: tuple[str, ...] = ()
+    reference_clips: tuple[ReferenceClip, ...] = ()
 
     def __post_init__(self) -> None:
         _require_text(self.shot_id, "SHOT_ID_REQUIRED")
@@ -198,6 +308,24 @@ class Shot:
             "prompt_variables": (dict(self.prompt_variables) if self.prompt_variables is not None else None),
             "prompt_model_adapter_version": self.prompt_model_adapter_version,
             "generation_task_id": self.generation_task_id,
+            **({"imported_media_task_ids": list(self.imported_media_task_ids)} if self.imported_media_task_ids else {}),
+            **(
+                {"reference_clips": [clip.model_dump() for clip in self.reference_clips]}
+                if self.reference_clips
+                else {}
+            ),
+            **(
+                {"production_directions": self.production_directions.model_dump(mode="json")}
+                if self.production_directions
+                else {}
+            ),
+            # Omit empty anchors so frozen boards created without them keep their original digest.
+            **({"source_anchors": [anchor.to_dict() for anchor in self.source_anchors]} if self.source_anchors else {}),
+            **(
+                {"continuity_changes": [change.to_dict() for change in self.continuity_changes]}
+                if self.continuity_changes
+                else {}
+            ),
             **(
                 {"generation_submission": dict(self.generation_submission)}
                 if self.generation_submission is not None
@@ -232,6 +360,19 @@ class Shot:
             ),
             prompt_model_adapter_version=_optional_string(value, "prompt_model_adapter_version"),
             generation_task_id=_optional_string(value, "generation_task_id"),
+            imported_media_task_ids=tuple(cast(list[str], value.get("imported_media_task_ids", []))),
+            reference_clips=tuple(
+                ReferenceClip.model_validate(item) for item in _mapping_list(value, "reference_clips")
+            ),
+            source_anchors=tuple(ShotSourceAnchor.from_dict(item) for item in _mapping_list(value, "source_anchors")),
+            production_directions=ShotDirections.model_validate(value["production_directions"])
+            if value.get("production_directions") is not None
+            else None,
+            continuity_changes=tuple(
+                ShotContinuityChange.from_dict(item) for item in _mapping_list(value, "continuity_changes")
+            )
+            if "continuity_changes" in value
+            else (),
             generation_submission=(
                 dict(_mapping(value["generation_submission"]))
                 if value.get("generation_submission") is not None

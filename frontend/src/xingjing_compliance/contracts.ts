@@ -139,7 +139,9 @@ export interface ComplianceExportPort {
     scope: ComplianceScope,
     outputFormat: FormalExportFormat,
     signal?: AbortSignal,
+    idempotencyKey?: string,
   ): Promise<DeliveryRecord>;
+  verifyDelivery?(projectId: string, requestId: string, size: number, signal?: AbortSignal): Promise<boolean>;
   recordAuthorization(
     scope: ComplianceScope,
     input: AuthorizationRecordInput,

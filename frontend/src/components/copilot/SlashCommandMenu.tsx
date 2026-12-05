@@ -114,7 +114,7 @@ export const SlashCommandMenu = forwardRef<SlashCommandMenuHandle, SlashCommandM
         id={MENU_ID}
         role="listbox"
         aria-label="技能命令菜单"
-        className="arc-glass-panel absolute bottom-full left-0 right-0 mb-1 max-h-52 overflow-y-auto rounded-lg py-1"
+        className="xj-dropdown-panel absolute bottom-full left-0 right-0 mb-1 max-h-52 overflow-y-auto p-1"
       >
         {filtered.map((skill, i) => {
           const Icon = (skill.icon && ICON_MAP[skill.icon]) || Zap;
@@ -137,10 +137,7 @@ export const SlashCommandMenu = forwardRef<SlashCommandMenuHandle, SlashCommandM
                 onSelect(`/${skill.name}`);
               }}
               onMouseEnter={() => setActiveIndex(i)}
-              className="flex w-full items-start gap-2 px-3 py-2 text-left text-[12.5px] transition-colors"
-              style={{
-                background: isActive ? "var(--color-accent-dim)" : "transparent",
-              }}
+              className="xj-dropdown-option flex w-full items-start gap-2 px-3 py-2 text-left text-[12.5px] transition-colors"
             >
               <Icon
                 className="mt-0.5 h-3.5 w-3.5 shrink-0"

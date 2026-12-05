@@ -88,6 +88,9 @@ class TimelineSourceSummary(BaseModel):
 
     asset_id: str
     title: str | None = None
+    episode_number: int | None = None
+    episode_start_ms: int = 0
+    shot_id: str | None = None
     version_id: str
     duration_ms: int
     content_sha256: str

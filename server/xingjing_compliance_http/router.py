@@ -223,7 +223,9 @@ def create_production_compliance_router(runtime: ProductionComplianceRuntime) ->
         )
         return _success(request, {"delivery": cast(dict[str, object], jsonable_encoder(asdict(delivery)))})
 
-    @router.get("/projects/{project_id}/exports/{request_id}/download", response_class=FileResponse)
+    @router.api_route(
+        "/projects/{project_id}/exports/{request_id}/download", methods=["GET", "HEAD"], response_class=FileResponse
+    )
     async def download_export(request: Request, project_id: str, request_id: str) -> FileResponse:
         path, output_format = await runtime.delivery_file(
             request,
@@ -263,7 +265,7 @@ def create_unavailable_compliance_router(code: str = "COMPLIANCE_RUNTIME_NOT_CON
         ("/projects/{project_id}/exports", ("GET",), "m09_exports_read_unavailable"),
         ("/projects/{project_id}/exports", ("POST",), "m09_exports_submit_unavailable"),
         ("/projects/{project_id}/export-contexts", ("GET",), "m09_export_contexts_unavailable"),
-        ("/projects/{project_id}/exports/{request_id}/download", ("GET",), "m09_export_download_unavailable"),
+        ("/projects/{project_id}/exports/{request_id}/download", ("GET", "HEAD"), "m09_export_download_unavailable"),
         ("/projects/{project_id}/exports/preflight", ("POST",), "m09_export_preflight_unavailable"),
         (
             "/internal/compliance/billing-settlements",

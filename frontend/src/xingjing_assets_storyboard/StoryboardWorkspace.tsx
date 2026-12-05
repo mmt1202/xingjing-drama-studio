@@ -1,11 +1,13 @@
 import { useSmartShotsTranslation } from "./smart-i18n";
+import type { AiOptions } from "@/xingjing_ai/overrides";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Clapperboard } from "lucide-react";
+import { ArrowRight, Clapperboard, Film, FolderOpen, Layers, ListVideo, LockKeyhole, MoreHorizontal, Waypoints, Workflow } from "lucide-react";
 import { Pagination } from "@/components/ui/Pagination";
 import { ShotReviewList } from "./ShotReviewList";
 import { ShotDetailsEditor, useShotAssetChoices } from "./ShotDetailsEditor";
 import { useShotReviewTranslation } from "./shot-review-i18n";
-import { SHOTS_PER_PAGE, useShotCollection } from "./useShotCollection";
+import { SHOT_PAGE_SIZES, useShotCollection } from "./useShotCollection";
+import { useShotProductionText } from "./shot-production-i18n";
 import "./asset-library.css";
 
 import { AssetsStoryboardApiError, createAssetsStoryboardApi } from "./api";
@@ -28,7 +30,10 @@ import { qualityErrorMessage, useStoryboardQualityTranslation } from "./quality-
 import { useProductionHandoffTranslation } from "./handoff-i18n";
 import { useDraftProtection } from "./useDraftProtection";
 import { SmartStoryboardWorkspace, type SmartNavigation } from "./SmartStoryboardWorkspace";
-import { BoardActionNotice, StoryboardStudio } from "./StoryboardStudio";
+import { BoardActionNotice, StoryboardStudio, type ProductionSheet, type StoryboardPreviewPosition, type StudioSurface } from "./StoryboardStudio";
+import { BoardDialog } from "./StoryboardStudioDialog";
+import type { ReadingLayout } from "./SceneStoryboard";
+import { FreeCreationCanvas } from "./ShotCreationCanvas";
 import { useBoardText } from "./board-studio-i18n";
 import { StoryboardSourceNotice } from "./StoryboardSourceNotice";
 import {
@@ -57,8 +62,14 @@ export type StoryboardView =
 
 export interface StoryboardWorkspaceProps {
   readonly scope: WorkspaceProjectScope;
+  readonly projectPermissions?: readonly string[];
   readonly view?: StoryboardView;
   readonly shotId?: string;
+  readonly fromEpisodeAssets?: boolean;
+  readonly preferredAsset?: { id: string; versionId: string };
+  readonly studioSurface?: StudioSurface;
+  readonly productionOpen?: boolean;
+  readonly onUpdateShotLocation?: (boardId: string | undefined, shotId: string | undefined, surface: StudioSurface, production: boolean, replace?: boolean, episodeId?: string) => void;
   readonly projectName?: string;
   readonly api?: AssetsStoryboardPort;
   readonly onNavigate?: (view: StoryboardView, shotId?: string, boardId?: string) => void;
@@ -70,6 +81,27 @@ export interface StoryboardWorkspaceProps {
 }
 
 const defaultApi = createAssetsStoryboardApi();
+type StudioPosition = { surface?: StudioSurface; layout?: ReadingLayout };
+
+function readStudioPosition(scope: string): StudioPosition {
+  try {
+    const record: unknown = JSON.parse(localStorage.getItem("storyboard-studio:" + scope) ?? "null");
+    if (record && typeof record === "object") {
+      const surface = "surface" in record ? record.surface : undefined;
+      const layout = "layout" in record ? record.layout : undefined;
+      return {
+        surface: surface === "canvas" || surface === "free" || surface === "table" ? surface : undefined,
+        layout: layout === "read" || layout === "paired" || layout === "tiles" ? layout : undefined,
+      };
+    }
+  } catch { /* A restricted browser can still keep the current view in memory. */ }
+  return {};
+}
+
+function writeStudioPosition(scope: string, position: StudioPosition) {
+  try { localStorage.setItem("storyboard-studio:" + scope, JSON.stringify(position)); }
+  catch { /* Optional persistence. */ }
+}
 const viewTitles: Record<StoryboardView, [string, string]> = {
   prompts: [
     "提示词中心",
@@ -1054,8 +1086,14 @@ function PromptView({
 
 export function StoryboardWorkspace({
   scope,
+  projectPermissions,
   view = "list",
   shotId,
+  fromEpisodeAssets,
+  preferredAsset,
+  studioSurface,
+  productionOpen,
+  onUpdateShotLocation,
   projectName,
   api = defaultApi,
   onNavigate,
@@ -1071,19 +1109,44 @@ export function StoryboardWorkspace({
   }>();
   const activeView =
     localNavigation?.source === view ? localNavigation.target : view;
-  const collection = useShotCollection(api, scope, activeView, initialBoardId);
+  const collection = useShotCollection(api, scope, activeView, initialBoardId, shotId, !!onUpdateShotLocation && activeView === "storyboard" && studioSurface === "free");
   const { context, page, order, total, boardId, load } = collection;
   const shots = page?.items;
   const collectionVersion = page?.collectionVersion;
   const { t: review } = useShotReviewTranslation();
   const { t: studio } = useBoardText();
+  const { t: production } = useShotProductionText();
   const [editor, setEditor] = useState<ShotItem>();
+  const [previewReturn, setPreviewReturn] = useState<StoryboardPreviewPosition & { scope: string }>();
+  const [studioSelection, setStudioSelection] = useState<{ scope: string; id?: string; open: boolean; surface: StudioSurface }>();
+  const [readingLayout, setReadingLayout] = useState<{ scope: string; layout: ReadingLayout }>();
+  const [productionSheet, setProductionSheet] = useState<ProductionSheet>();
+  const [freezeVersion, setFreezeVersion] = useState<number>();
+  const previewScope = JSON.stringify([context?.user.id, scope.workspaceId, scope.projectId, scope.episodeId, boardId]);
+  const [arranging, setArranging] = useState(false);
   const [revisionDialog, setRevisionDialog] = useState(false);
   const [notice, setNotice] = useState("");
+  useEffect(() => {
+    if (activeView !== "storyboard" || !notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 4500);
+    return () => window.clearTimeout(timer);
+  }, [activeView, notice]);
   const listTop = useRef<HTMLDivElement>(null), scrollAfterRead = useRef(false);
+  const studioTools = useRef<HTMLDetailsElement>(null);
   const assetChoices = useShotAssetChoices(api, scope, activeView === "batch");
   const assets = assetChoices?.assets ?? [];
   const board = page?.shotList?.boards.find(entry => entry.id === boardId);
+  const normalizedLocation = useRef("");
+  useEffect(() => {
+    if (!onUpdateShotLocation || activeView !== "storyboard" || scope.episodeId || studioSurface === "free"
+      || !board || !/^\d+$/.test(board.episodeId) || !shots?.length || collection.error || page?.shotList?.requestedBoardUnavailable) return;
+    const position = JSON.stringify([previewScope, board.episodeId, studioSurface, shotId]);
+    if (normalizedLocation.current === position) return;
+    normalizedLocation.current = position;
+    const shot = shots.find(item => item.id === (shotId ?? collection.focusedShotId)) ?? shots[0];
+    const surface = studioSurface ?? (shotId ? "canvas" : readStudioPosition(previewScope).surface ?? "canvas");
+    onUpdateShotLocation(board.id, shot.id, surface, !!productionOpen || !!(!studioSurface && fromEpisodeAssets && preferredAsset), true, board.episodeId);
+  }, [activeView, board, collection.error, collection.focusedShotId, fromEpisodeAssets, onUpdateShotLocation, page, preferredAsset, previewScope, productionOpen, scope.episodeId, shotId, shots, studioSurface]);
   const frozen = (board?.status ?? shots?.[0]?.status) === "frozen";
   const [selected, setSelected] = useState<string[]>(shotId ? [shotId] : []);
   const [actionError, setError] = useState<unknown>();
@@ -1156,6 +1219,7 @@ export function StoryboardWorkspace({
     payload: Record<string, unknown> = {},
     target?: ShotItem,
     version = target?.version,
+    aiOptions?: Readonly<Partial<AiOptions>>,
   ) => {
     if (running.current) return;
     running.current = true;
@@ -1170,6 +1234,7 @@ export function StoryboardWorkspace({
         targetId: target?.id,
         version,
         payload,
+        aiOptions,
       });
       if (result.batch && activeView === "batch") {
         const labels = new Map((result.shots ?? shots ?? []).map(item => [item.id, item.shotNo]));
@@ -1185,10 +1250,17 @@ export function StoryboardWorkspace({
       await load();
       return result;
     } catch (cause) {
+      const failure = apiError(cause);
+      if (action === "generateShotMedia" && payload.visualInputs && failure?.code === "SHOT_VISUAL_INPUTS_CHANGED") {
+        const details = failure.details;
+        if (details && typeof details === "object" && "refreshStoryboard" in details && details.refreshStoryboard === true) await load();
+        throw failure;
+      }
+      if (action === "generateShotMedia") await load();
       if (conflict(cause))
         setVersionConflict(cause as AssetsStoryboardApiError);
       else setError(cause);
-      if (action === "generateShotMedia") await load();
+      if (action === "generateShotMedia") throw cause;
       return undefined;
     } finally {
       running.current = false;
@@ -1199,14 +1271,14 @@ export function StoryboardWorkspace({
     setSelected((items) =>
       items.includes(id) ? items.filter((item) => item !== id) : [...items, id],
     );
-  const move = async (id: string, delta: -1 | 1) => {
+  const move = async (id: string, delta: number) => {
     const from = order.indexOf(id), to = from + delta;
     if (!canManage || busy || frozen || from < 0 || to < 0 || to >= order.length) return;
     const next = [...order];
     [next[from], next[to]] = [next[to], next[from]];
     const result = await run("reorder", { orderedShotIds: next, baseVersion: collectionVersion });
-    if (result && Math.floor(to / SHOTS_PER_PAGE) !== Math.floor(from / SHOTS_PER_PAGE)) {
-      scrollAfterRead.current = true; collection.turnPage(Math.floor(to / SHOTS_PER_PAGE) * SHOTS_PER_PAGE);
+    if (result && Math.floor(to / collection.pageSize) !== Math.floor(from / collection.pageSize)) {
+      scrollAfterRead.current = true; collection.turnPage(Math.floor(to / collection.pageSize) * collection.pageSize);
     }
   };
   const navigate = (next: StoryboardView, id?: string) => {
@@ -1227,14 +1299,19 @@ export function StoryboardWorkspace({
         />
       </main>
     );
+  if (activeView === "storyboard" && apiError(error)?.code === "SHOT_NOT_FOUND" && onOpenSmart) {
+    return <StatePanel title={fromEpisodeAssets ? studio("linkedShotGone") : production("sourceUnavailable")}
+      detail={fromEpisodeAssets ? studio("checkAssetShots") : production("sourceRecovery")}
+      actionLabel={fromEpisodeAssets ? studio("backEpisodeAssets") : production("openList")} onAction={() => onOpenSmart(fromEpisodeAssets ? "assets" : "storyboard?view=table")} />;
+  }
   if (!context || (error && !shots))
     return (
       <main className="min-h-full bg-[#07080C] p-6">
         <StatePanel
-          title="分镜数据加载失败"
+          title={production("loadError")}
           detail={review("actionFailed")}
           requestId={apiError(error)?.requestId}
-          actionLabel="重新加载"
+          actionLabel={production("reloadStoryboard")}
           onAction={retryLoad}
           tone="danger"
         />
@@ -1242,14 +1319,43 @@ export function StoryboardWorkspace({
     );
   const title = viewTitles[activeView];
   const items = shots ?? [];
-  const readBusy = busy || collection.loading;
+  const readBusy = busy || collection.loading || !!(editor && activeView === "storyboard");
   const workspaceView = ["list", "batch", "storyboard"].includes(activeView);
   const episode = board?.episodeId ?? scope.episodeId;
   const episodeNumber = episode && /^\d+$/.test(episode) ? Number(episode) : undefined;
+  const permissions = projectPermissions ?? context.permissions;
+  const canManageCanvas = permissions.includes("shot.manage");
+  const mayImportMedia = permissions.includes("generation.view");
+  const openCanvasAudio = onOpenSmart && permissions.includes("audio.view") ? (shot?: ShotItem) =>
+    onOpenSmart(shot ? "audio?" + new URLSearchParams({ shotId: shot.id, boardId: shot.storyboardId, line: "1" }).toString() : "audio", episodeNumber) : undefined;
+  const openTimeline = onOpenSmart && permissions.includes("final.view") ? () => onOpenSmart("editing-suite", episodeNumber) : undefined;
   const here = page?.shotList;
   const selectedHere = selected.filter(id => order.includes(id));
-  const pagination = <Pagination label={review("pages")} unit="shots" pageSize={SHOTS_PER_PAGE} total={total} offset={collection.offset}
-    disabled={readBusy} onOffsetChange={next => { scrollAfterRead.current = true; collection.turnPage(next); }} />;
+  const savedPosition = readStudioPosition(previewScope);
+  const local = studioSelection?.scope === previewScope ? studioSelection : undefined;
+  const defaultSurface = !items.length && !shotId ? "free" : "canvas";
+  const explicitSurface = studioSurface ?? (shotId ? "canvas" : undefined);
+  const surface = (onUpdateShotLocation ? explicitSurface ?? local?.surface : local?.surface ?? explicitSurface)
+    ?? savedPosition.surface ?? defaultSurface;
+  const focusedId = (onUpdateShotLocation ? shotId ?? local?.id : local?.id ?? shotId) ?? collection.focusedShotId;
+  const currentShot = items.find(item => item.id === focusedId) ?? items[0];
+  const initialOpen = !!productionOpen || !!(!studioSurface && shotId && fromEpisodeAssets && preferredAsset);
+  const detailOpen = onUpdateShotLocation && (studioSurface || shotId) ? initialOpen : local?.open ?? initialOpen;
+  const layout = readingLayout?.scope === previewScope ? readingLayout.layout : savedPosition.layout ?? "paired";
+  function selectStudioShot(id?: string, open = false, nextSurface = surface, replace = false) {
+    setStudioSelection({ scope: previewScope, id, open, surface: nextSurface });
+    if (id) collection.focusShot(id, open);
+    writeStudioPosition(previewScope, { surface: nextSurface, layout });
+    onUpdateShotLocation?.(boardId, id, nextSurface, open, replace, episode);
+  }
+  function browseShotPage(next: number) {
+    scrollAfterRead.current = true;
+    collection.turnPage(next);
+  }
+  const pagination = <><label className="xj-shot-page-size">{production("perPage")} <select value={collection.pageSize} disabled={readBusy}
+    onChange={e => collection.changePageSize(Number(e.target.value), activeView === "storyboard" ? items.find(shot => shot.id === collection.focusedShotId)?.id : undefined)}>{SHOT_PAGE_SIZES.map(n => <option key={n}>{n}</option>)}</select></label>
+    <Pagination label={review("pages")} unit="shots" pageSize={collection.pageSize} total={total} offset={collection.offset}
+    disabled={readBusy} onOffsetChange={browseShotPage} /></>;
   function chooseBoard(id: string) {
     setSelected([]); setBatch(undefined); setTask(undefined); setTaskShotId(undefined); setNotice(""); setIssues([]);
     setVersionConflict(undefined); setError(undefined); setResultMessage("");
@@ -1259,56 +1365,63 @@ export function StoryboardWorkspace({
   function retryLoad() { setError(undefined); setVersionConflict(undefined); void load(); }
   async function createRevision() {
     if (!boardId || !canManage || !frozen || readBusy) return;
-    const result = await run("reviseStoryboard", { storyboardId: boardId, baseVersion: collectionVersion });
+    const result = await run("reviseStoryboard", { storyboardId: boardId, baseVersion: collectionVersion, keepVisuals: true });
     setRevisionDialog(false);
     if (result?.storyboardId) { chooseBoard(result.storyboardId); setNotice(review("revised")); onSmartChange?.(); }
   }
-  const actions = workspaceView ? <div className="flex flex-wrap gap-2">
-    {activeView !== "list" && <button className={button + " inline-flex items-center gap-2"} type="button" disabled={readBusy} onClick={() => navigate("list")}><ArrowLeft size={15}/>{review("back")}</button>}
+  function fromTools(action: () => void) {
+    if (studioTools.current) studioTools.current.open = false;
+    action();
+  }
+  const studioNotice = (versionConflict || error) ? <BoardActionNotice error={versionConflict ?? error} onReload={retryLoad}
+    onQuality={() => navigate("quality")} onAssets={onOpenSmart ? () => onOpenSmart("assets", episodeNumber) : undefined}/> : undefined;
+  const actions = activeView === "storyboard" ? <>
+    <nav className="xj-studio-tabs" aria-label={production("workspaceViews")}>
+      {([{ name: "canvas", icon: Workflow }, { name: "table", icon: ListVideo }, { name: "free", icon: Waypoints }] as const).map(({ name, icon: Icon }) =>
+        <button type="button" key={name} aria-current={surface === name ? "page" : undefined} disabled={readBusy}
+          onClick={() => selectStudioShot(currentShot?.id ?? focusedId, false, name)}><Icon size={15} aria-hidden="true"/>{production(name)}</button>)}
+      {onOpenSmart && context.permissions.includes("asset.view") && <button type="button" disabled={readBusy}
+        onClick={() => onOpenSmart("assets", episodeNumber)}><FolderOpen size={15} aria-hidden="true"/>{production("assets")}</button>}
+    </nav>
+    {surface !== "free" && !!total && <div className="xj-studio-bar-actions">
+      {fromEpisodeAssets && onOpenSmart && <button type="button" className="xj-board-link" disabled={readBusy} onClick={() => onOpenSmart("assets", episodeNumber)}>{studio("backEpisodeAssets")}</button>}
+      {!frozen && canManage && <button type="button" className="xj-story-icon" disabled={readBusy}
+        title={review("freeze")} aria-label={review("freeze")} onClick={() => setFreezeVersion(collectionVersion ?? items[0].version)}><LockKeyhole size={16}/></button>}
+      <details ref={studioTools} className="xj-shot-tool-menu"><summary className="xj-dropdown-trigger" aria-label={production("studioTools")} title={production("studioTools")}><MoreHorizontal size={18} aria-hidden="true"/></summary><div className="xj-dropdown-panel">
+        <button type="button" className="xj-dropdown-option" disabled={readBusy} onClick={() => fromTools(() => setProductionSheet("overview"))}><Film size={15}/>{production("overview")}</button>
+        {(here?.canGenerate ?? canManage) && <button type="button" className="xj-dropdown-option" disabled={readBusy} onClick={() => fromTools(() => setProductionSheet("batch"))}><Layers size={15}/>{production("batch")}</button>}
+        <button type="button" className="xj-dropdown-option" disabled={readBusy} onClick={() => fromTools(() => navigate("batch"))}>{review("batch")}</button>
+        <button type="button" className="xj-dropdown-option" disabled={readBusy} onClick={() => fromTools(() => navigate("quality"))}>{review("quality")}</button>
+        {!frozen && canManage && <button type="button" disabled={readBusy} aria-pressed={arranging}
+          onClick={() => fromTools(() => { setArranging(!arranging); selectStudioShot(currentShot?.id, false, "table"); })}>{production("organize")}</button>}
+        {frozen && canManage && <button type="button" className="xj-dropdown-option" disabled={readBusy} onClick={() => fromTools(() => setRevisionDialog(true))}>{review("revise")}</button>}
+        {frozen && onOpenSmart && <button type="button" className="xj-dropdown-option" disabled={readBusy} onClick={() => fromTools(() => onOpenSmart("audio", episodeNumber))}>{production("continueAudio")}</button>}
+        <span>{review(frozen ? "frozen" : "draft")} · {review("version", { n: collectionVersion })} · {board?.selectedFrames === undefined
+          ? review("count", { n: total }) : production("sceneProgress", { n: total, adopted: board.selectedFrames })}</span>
+        {here && here.boards.length > 1 && <label>{review("plan")}<select disabled={readBusy} value={boardId} onChange={event => chooseBoard(event.target.value)}>
+          {here.boards.map((entry, i) => <option key={entry.id} value={entry.id}>{review("group", { n: i + 1 })} · {review(entry.status === "frozen" ? "frozen" : "draft")} · {review("count", { n: entry.count })}</option>)}</select></label>}
+        <details><summary>{review("sources")}</summary><StoryboardSourceNotice items={items}/></details>
+      </div></details>
+    </div>}
+  </> : workspaceView ? <div className="flex flex-wrap gap-2">
     {activeView !== "batch" && !!total && <button className={button} type="button" disabled={readBusy} onClick={() => navigate("batch")}>{review("batch")}</button>}
     {!!total && <button className={button} type="button" disabled={readBusy} onClick={() => navigate("quality")}>{review("quality")}</button>}
-    {activeView !== "storyboard" && !!total && <button type="button" className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-violet-200 px-4 py-2 text-sm font-semibold text-violet-950 hover:bg-violet-100 disabled:opacity-45"
-      disabled={readBusy} onClick={() => navigate("storyboard")}>{review("next")}<ArrowRight size={15}/></button>}
-  </div> : (
-    <>
-      <button type="button" className={button} onClick={() => navigate("list")}>
-        镜头列表
-      </button>
-      <button
-        type="button"
-        className={button}
-        onClick={() => navigate("batch")}
-      >
-        批量编辑
-      </button>
-      <button
-        type="button"
-        className={button}
-        onClick={() => navigate("quality")}
-      >
-        质量检测
-      </button>
-      <button
-        type="button"
-        className={activeView === "storyboard" ? primaryButton : button}
-        onClick={() => navigate("storyboard")}
-      >
-        故事板
-      </button>
-    </>
-  );
+    {!!total && <button type="button" className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-violet-200 px-4 py-2 text-sm font-semibold text-violet-950 hover:bg-violet-100 disabled:opacity-45"
+      disabled={readBusy} onClick={() => navigate("storyboard")}>{production("openStudio")}<ArrowRight size={15}/></button>}
+  </div> : <button type="button" className={button} disabled={readBusy} onClick={() => navigate("storyboard")}>{production("openStudio")}</button>;
   return (
     <WorkspaceShell
       context={context}
       libraryHeader={workspaceView}
-      title={activeView === "list" ? review("title") : activeView === "storyboard" ? review("boardTitle") : title[0]}
+      studioHeader={activeView === "storyboard"}
+      title={activeView === "list" ? review("title") : activeView === "storyboard" ? context.episode?.title || (episodeNumber ? review("episode", { n: episodeNumber }) : context.project?.name || production("studio")) : title[0]}
       description={activeView === "list" ? review("intro") : activeView === "storyboard" ? studio("intro") : activeView === "prompts" ? storyboardText("promptHelp") : activeView === "batch" ? storyboardText("batchHelp") : title[1]}
       eyebrow="M05 · SHOT CONTINUITY"
       projectName={projectName ?? context.project?.name}
       actions={actions}
     >
       {protection.navigationBlocked ? <p role="status" className="mb-4 text-sm text-amber-200">{handoff("unsaved")}</p> : null}
-      {workspaceView && total > 0 && <div ref={listTop} tabIndex={-1} className="mb-3 scroll-mt-4 rounded-xl border border-white/10 bg-[#11141d] px-4 py-3 outline-none focus-visible:ring-2 focus-visible:ring-violet-300">
+      {workspaceView && activeView !== "storyboard" && total > 0 && <div ref={listTop} tabIndex={-1} className="mb-3 scroll-mt-4 rounded-xl border border-white/10 bg-[#11141d] px-4 py-3 outline-none focus-visible:ring-2 focus-visible:ring-violet-300">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5 text-sm">
             <Clapperboard aria-hidden="true" size={17} className="text-violet-300"/>
@@ -1326,14 +1439,21 @@ export function StoryboardWorkspace({
         <details className="mt-2 text-xs text-slate-400"><summary className="w-fit cursor-pointer">{review("sources")}</summary><StoryboardSourceNotice items={items} /></details>
       </div>}
       {!workspaceView && <StoryboardSourceNotice items={items}/>}
-      {notice && <p role="status" className="mb-3 rounded-lg bg-emerald-300/10 px-4 py-2 text-sm text-emerald-200">{notice}</p>}
-      {editor && <ShotDetailsEditor key={editor.id} shot={editor} scope={scope} api={api} writable={canManage} onClose={() => setEditor(undefined)}
+      {notice && <p role="status" className={activeView === "storyboard" ? "xj-studio-feedback" : "mb-3 rounded-lg bg-emerald-300/10 px-4 py-2 text-sm text-emerald-200"}>{notice}</p>}
+      {editor && activeView !== "storyboard" && <ShotDetailsEditor key={editor.id} shot={editor} scope={scope} api={api} writable={canManage} onClose={() => setEditor(undefined)}
         onSaved={no => { setEditor(undefined); setIssues([]); setNotice(review("saved", { no })); void load(); }} />}
-      <ConfirmDialog open={revisionDialog} title={review("revise")} detail={review("reviseHelp")} confirmLabel={review("revise")} busy={busy}
+      <ConfirmDialog open={revisionDialog} title={review("revise")} detail={production("keepFrames")} confirmLabel={review("revise")} busy={busy}
         onCancel={() => setRevisionDialog(false)} onConfirm={() => void createRevision()} />
-      {activeView === "storyboard" && (versionConflict || error) ? (
-        <BoardActionNotice error={versionConflict ?? error} onReload={retryLoad} onQuality={() => navigate("quality")} onAssets={onOpenSmart ? () => onOpenSmart("assets", episodeNumber) : undefined} />
-      ) : null}
+      {activeView === "storyboard" && freezeVersion !== undefined && <BoardDialog title={studio("freezeTitle")}
+        detail={freezeVersion === (collectionVersion ?? items[0]?.version) ? studio("freezeDetail", { n: total }) : studio("conflictBody")}
+        label={studio("freezeConfirm", { n: freezeVersion })} disabled={readBusy || frozen || freezeVersion !== (collectionVersion ?? items[0]?.version)}
+        onClose={() => setFreezeVersion(undefined)} onConfirm={() => {
+          setFreezeVersion(undefined);
+          void run("confirmStoryboard", { storyboardId: boardId, baseVersion: freezeVersion, shotIds: order }).then(result => { if (result) onSmartChange?.(); });
+        }}/>}
+      {activeView === "storyboard" && here?.requestedBoardUnavailable && <p role="status" className="xj-board-notice">{review("missingBoard")}</p>}
+      {activeView === "storyboard" && !canManage && <p className="xj-board-notice">{review("readonly")}</p>}
+      {activeView === "storyboard" && !detailOpen && studioNotice}
       {activeView !== "storyboard" && versionConflict ? (
         <StatePanel
           title="版本冲突"
@@ -1378,7 +1498,7 @@ export function StoryboardWorkspace({
           }
         />
       ) : null}
-      {items.length === 0 &&
+      {items.length === 0 && !(activeView === "storyboard" && surface === "free") &&
       !["import", "export", "smart"].includes(activeView) ? (
         <StatePanel
           title={review("emptyTitle")}
@@ -1482,17 +1602,38 @@ export function StoryboardWorkspace({
           }
         />
       ) : null}
-      {activeView === "storyboard" && items.length > 0 && boardId && <StoryboardStudio
+      {activeView === "storyboard" && surface === "free" && <FreeCreationCanvas scope={scope} api={api} canManage={canManageCanvas} projectName={projectName ?? context.project?.name}
+        canImportMedia={canManageCanvas && mayImportMedia}
+        onOpenAudio={openCanvasAudio ? () => openCanvasAudio() : undefined}
+        onOpenTimeline={openTimeline}
+        onBack={() => currentShot || focusedId || !onOpenSmart ? selectStudioShot(currentShot?.id ?? focusedId, false, "canvas") : onOpenSmart("resume", episodeNumber)}/>}
+      {activeView === "storyboard" && surface !== "free" && items.length > 0 && boardId && <StoryboardStudio
         key={JSON.stringify([scope.workspaceId, scope.projectId, boardId])}
-        scope={scope} api={api} shots={items} order={order} offset={collection.offset} total={total}
-        frozen={frozen} canManage={canManage} canGenerate={here?.canGenerate ?? canManage} busy={readBusy}
-        version={collectionVersion ?? items[0].version} selectedFrames={board?.selectedFrames} pagination={pagination} submittedTask={task} submittedShotId={taskShotId}
-        onPage={next => { scrollAfterRead.current = true; collection.turnPage(next); }} onEdit={setEditor}
+        scope={scope} api={api} shots={items} order={order} surface={surface} layout={layout} onLayout={next => {
+          setReadingLayout({ scope: previewScope, layout: next }); writeStudioPosition(previewScope, { surface, layout: next });
+        }}
+        focusedShotId={focusedId} onFocusShot={selectStudioShot} detailOpen={detailOpen} productionNotice={studioNotice} sheet={productionSheet} onSheet={setProductionSheet}
+        preferAssetReferences={fromEpisodeAssets} preferredAsset={preferredAsset}
+        previewReturn={previewReturn?.scope === previewScope && order.includes(previewReturn.id) ? previewReturn : undefined}
+        onPreviewReturn={position => setPreviewReturn(position ? { ...position, scope: previewScope } : undefined)}
+        frozen={frozen} canManage={canManage} canGenerate={here?.canGenerate ?? canManage} busy={busy}
+        canImportMedia={mayImportMedia}
+        submittedTask={task} submittedShotId={taskShotId} onEdit={setEditor} editor={editor}
+        onMove={arranging && !frozen && canManage ? (id, delta) => void move(id, delta) : undefined}
+        onSaved={no => { setEditor(undefined); setIssues([]); setNotice(review("saved", { no })); void load(); }}
+        onRefresh={() => void load()}
+        onAudio={openCanvasAudio}
+        onTimeline={openTimeline}
         onSelect={(shot, candidateId) => void run("selectStoryboardCandidate", { candidateId }, shot)}
         onAdopt={(shot, taskId, generatedAssetId) => void run("adoptShotMedia", { taskId, generatedAssetId }, shot)}
-        onGenerate={(shot, mediaType, referenceMode) => void run("generateShotMedia", { mediaType, ...(referenceMode ? { referenceMode } : {}) }, shot)}
-        onConfirm={() => { void run("confirmStoryboard", { storyboardId: boardId, baseVersion: collectionVersion, shotIds: order }).then(result => { if (result) onSmartChange?.(); }); }}
-        onNext={onOpenSmart ? () => onOpenSmart("generation", episodeNumber) : undefined}
+        onGenerate={async (shot, mediaType, referenceMode, expectedQuote, approval, options) => {
+          const result = await run("generateShotMedia", {
+            mediaType, ...(referenceMode ? { referenceMode } : {}), ...(expectedQuote ? { expectedQuote } : {}),
+            ...approval,
+          }, shot, shot.version, options);
+          if (!result?.task || !scope.projectId) return false;
+          return { href: `/app/workspaces/${encodeURIComponent(scope.workspaceId)}/projects/${encodeURIComponent(scope.projectId)}/tasks?taskId=${encodeURIComponent(result.task.taskId)}` };
+        }}
       />}
       {activeView === "compare" && items.length ? (
         <CompareView

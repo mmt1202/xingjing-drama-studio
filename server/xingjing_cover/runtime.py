@@ -20,8 +20,10 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from server.xingjing_ai.service import AiConfigurationError, validate_options
 from server.xingjing_editing_persistence.models import FinalVideoVersionRow, TimelineVersionRow
 from server.xingjing_generation import GenerationRequest, GenerationTask, TaskStatus
+from server.xingjing_generation.contracts import read_expected_quote
 from server.xingjing_generation_runtime.runtime import GenerationRuntime, GenerationRuntimeUnavailable
 from server.xingjing_identity_context import (
     PlatformSessionGateway,
@@ -240,13 +242,17 @@ class CoverRuntime:
             "durationMs": output.get("duration_ms"),
         }
 
-    async def catalog(self, context, project_id):
+    async def catalog(self, context, project_id, *, model=None):
         value = await asyncio.to_thread(self._catalog, context, project_id)
         availability = None
         if "generation.view" in context.permissions:
             try:
-                availability = (await self.generation.creator_services(context, "image", ["image_generation"]))[0]
-            except GenerationRuntimeUnavailable:
+                availability = (
+                    await self.generation.creator_services(
+                        context, "image", ["image_generation"], project_id=project_id, model=model
+                    )
+                )[0]
+            except (GenerationRuntimeUnavailable, AiConfigurationError):
                 pass
         return {**value, "generationAvailability": availability}
 
@@ -556,8 +562,15 @@ class CoverRuntime:
         _require(context, "settings.manage")
         action = command.action
         payload = ACTION_MODELS[action].model_validate(command.payload).model_dump(mode="json")
-        if action == "generate" and not payload.get("inputAssetReferences"):
-            payload.pop("inputAssetReferences", None)
+        if action == "generate":
+            if not payload.get("inputAssetReferences"):
+                payload.pop("inputAssetReferences", None)
+            if payload.get("aiOptions"):
+                payload["aiOptions"] = validate_options(payload["aiOptions"])
+            else:
+                payload.pop("aiOptions", None)
+            if payload.get("expectedQuote") is None:
+                payload.pop("expectedQuote", None)
         fingerprint = self._fingerprint(project_id, plan_id, action, {"version": command.version, "payload": payload})
         if action == "generate":
             _require(context, "generation.view", "generation.manage")
@@ -721,6 +734,7 @@ class CoverRuntime:
         return hashlib.sha256(f"{context.actor_id}:{key}".encode()).hexdigest()
 
     async def _generate(self, context, project_id, plan_id, command, payload, key, fingerprint):
+        quote = read_expected_quote(payload["expectedQuote"]) if "expectedQuote" in payload else None
         claim_id = self._claim_id(context, key)
         submission_key = (
             "cover:"
@@ -753,6 +767,7 @@ class CoverRuntime:
                     "parameters": parameters,
                     "input_asset_ids": payload["inputAssetIds"],
                     "input_asset_references": payload.get("inputAssetReferences", []),
+                    "ai_options": payload.get("aiOptions"),
                 }
             )
             row.pending_command = claim_id
@@ -786,12 +801,19 @@ class CoverRuntime:
             or task.request.parameters != request.parameters
             or task.request.input_asset_ids != request.input_asset_ids
             or task.request.input_asset_references != request.input_asset_references
+            or (task.request.ai_options or {}) != (request.ai_options or {})
         ):
             await asyncio.to_thread(self._release_claim, context, project_id, plan_id, key, fingerprint)
             raise CoverFailure("COVER_GENERATION_IDEMPOTENCY_CONFLICT", 409)
         try:
             if task is None:
-                task = await self.generation.submit(context, project_id, request, idempotency_key=submission_key)
+                task = await self.generation.submit(
+                    context,
+                    project_id,
+                    request,
+                    idempotency_key=submission_key,
+                    expected_quote=quote,
+                )
         except Exception:
             accepted = await repository.get_by_idempotency_scope(
                 f"{context.workspace_id}:{submission_key}", project_id=project_id

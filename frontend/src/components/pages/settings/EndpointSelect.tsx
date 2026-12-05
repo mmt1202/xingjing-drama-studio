@@ -194,10 +194,7 @@ export function EndpointSelect({ value, onChange, ariaLabel, disabled }: Endpoin
         onClick={onTriggerClick}
         onKeyDown={onTriggerKeyDown}
         className={[
-          "group inline-flex items-center gap-2 rounded-[8px] border px-2.5 py-1.5 text-left text-sm transition-colors",
-          "border-hairline bg-bg-grad-a/55 text-text",
-          "hover:border-hairline-strong",
-          "focus-visible:border-accent/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+          "xj-dropdown-trigger group inline-flex items-center gap-2 border px-2.5 py-1.5 text-left text-sm transition-colors",
           "disabled:cursor-not-allowed disabled:opacity-50",
         ].join(" ")}
       >
@@ -224,7 +221,8 @@ export function EndpointSelect({ value, onChange, ariaLabel, disabled }: Endpoin
         sideOffset={6}
         width="w-[22rem]"
         maxHeight={420}
-        className="flex flex-col overflow-hidden rounded-xl border border-hairline shadow-2xl shadow-black/40"
+        className="xj-dropdown-panel flex flex-col overflow-hidden"
+        backgroundColor="var(--xj-dropdown-surface)"
       >
         <div
           ref={listboxRef}
@@ -263,15 +261,13 @@ export function EndpointSelect({ value, onChange, ariaLabel, disabled }: Endpoin
                           type="button"
                           role="option"
                           aria-selected={isSelected}
+                          data-active={isActive}
                           onMouseEnter={() => setActiveIndex(flatIdx)}
                           onClick={() => handleSelect(opt.value)}
                           className={[
-                            "relative w-full rounded-lg py-2 pl-3.5 pr-3 text-left transition-colors",
+                            "xj-dropdown-option relative w-full py-2 pl-3.5 pr-3 text-left transition-colors",
                             "before:absolute before:left-0 before:top-2.5 before:bottom-2.5 before:w-[2px] before:rounded-full before:transition-colors",
-                            isSelected
-                              ? "bg-accent-dim before:bg-accent"
-                              : "before:bg-transparent",
-                            isActive && !isSelected ? "bg-bg-grad-a/50" : "",
+                            isSelected ? "before:bg-accent" : "",
                           ].join(" ")}
                         >
                           <div

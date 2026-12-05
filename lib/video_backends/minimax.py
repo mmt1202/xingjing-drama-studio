@@ -213,6 +213,28 @@ class MiniMaxVideoBackend(ProviderJobIdPersistenceMixin):
     def model(self) -> str:
         return self._model
 
+    def prepare_payload(self, request: VideoGenerationRequest) -> dict:
+        """Validate and build a request without submitting a paid generation."""
+        return self._build_payload(request)
+
+    async def submit_once(self, client: httpx.AsyncClient, payload: dict) -> str:
+        """Submit exactly once; the caller owns durable admission and recovery."""
+        response = await client.post(
+            f"{self._base_url}{_SUBMIT_ENDPOINT}", json=payload, headers=minimax_headers(self._api_key)
+        )
+        response.raise_for_status()
+        return extract_minimax_video_task_id(response.json())
+
+    async def query_task(self, client: httpx.AsyncClient, task_id: str) -> dict:
+        return await self._poll_query(client, task_id)
+
+    async def cancel_pending_task(self, client: httpx.AsyncClient, task_id: str) -> bool:
+        response = await client.delete(
+            f"{self._base_url}{_SUBMIT_ENDPOINT}/{quote(task_id, safe='')}", headers=minimax_headers(self._api_key)
+        )
+        response.raise_for_status()
+        return response.json().get("action") == "cancelled"
+
     @staticmethod
     def video_capabilities_for_model(model: str) -> VideoCapabilities:
         """海螺图生视频走 first_frame_image 首帧；S2V-01 走 subject_reference 单脸参考生视频。
@@ -397,6 +419,7 @@ class MiniMaxVideoBackend(ProviderJobIdPersistenceMixin):
             "resolution": resolution.upper(),
             "duration": duration,
             "ratio": request.aspect_ratio,
+            "generate_audio": request.generate_audio,
         }
 
     def _v2_output_specs(self) -> tuple[frozenset[str], frozenset[int]]:

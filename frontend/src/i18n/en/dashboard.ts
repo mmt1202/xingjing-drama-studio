@@ -471,6 +471,7 @@ export default {
 
   // AgentCopilot
   'new_session': 'New Session',
+  'assistant_workspace_failed': 'This session’s workspace could not be loaded. Retry before sending.',
   'switch_session': 'Switch Session',
   'no_session': 'No Session',
   'confirm_delete_session': 'Are you sure you want to delete this session? This action cannot be undone.',

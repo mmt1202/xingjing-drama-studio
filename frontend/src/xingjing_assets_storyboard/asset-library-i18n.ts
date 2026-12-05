@@ -2,6 +2,16 @@ import i18n from "@/i18n";
 import { useTranslation } from "react-i18next";
 
 const zh = {
+  adoptedVisual: "已采用造型 · v{{version}}",
+  loadingThumbnail: "加载造型预览中",
+  retryThumbnail: "{{name}}的预览暂不可用，点击重试",
+  openShotList: "查看{{name}}在本集引用的 {{count}} 个镜头",
+  shotListTitle: "{{name}}出场的镜头",
+  shotListLoading: "正在读取本集镜头…",
+  shotListFailed: "读取本集镜头失败。",
+  shotListEmpty: "当前集已没有镜头引用这项素材。",
+  unassignedScene: "未标明场次",
+  boardDetails: "故事板详情",
   pageSelect: "全选本页",
   clearSelection: "取消选择",
   registerMany: "批量登记授权",
@@ -46,7 +56,7 @@ const zh = {
   help: "素材使用授权怎么处理？",
   helpBody:
     "这里记录谁允许团队使用素材，以及可以用在哪些项目。从剧本提取资产后，可以先整理设定。需要跨项目复用或准备交付时，请先核对使用许可。",
-  helpAction: "多项素材共用一份许可时，勾选素材后点「批量登记授权」。证明文件选填。保存后，有资产管理权限的成员可以一起核验。",
+  helpAction: "选择共用许可的素材，在「使用授权」里可一次登记并确认，也可以只登记留给同事核验。证明文件选填。",
   search: "搜索资产",
   placeholder: "输入角色、场景或道具名称",
   type: "资产类型",
@@ -153,6 +163,16 @@ const zh = {
 };
 
 const en: Record<keyof typeof zh, string> = {
+  adoptedVisual: "Adopted visual · v{{version}}",
+  loadingThumbnail: "Loading visual preview",
+  retryThumbnail: "Preview unavailable for {{name}}. Retry",
+  openShotList: "Show the {{count}} episode shots using {{name}}",
+  shotListTitle: "Shots featuring {{name}}",
+  shotListLoading: "Loading episode shots…",
+  shotListFailed: "Could not load episode shots.",
+  shotListEmpty: "No shots in this episode currently use this asset.",
+  unassignedScene: "Unspecified scene",
+  boardDetails: "Storyboard details",
   pageSelect: "Select this page",
   clearSelection: "Clear selection",
   registerMany: "Register permissions",
@@ -198,7 +218,7 @@ const en: Record<keyof typeof zh, string> = {
   help: "How do usage permissions work?",
   helpBody:
     "This records who allows the team to use an asset and in which projects. You can organise extracted assets now. Check the licence before reusing them in other projects or preparing delivery.",
-  helpAction: "For assets covered by the same licence, select them and choose Register permissions. Documents are optional. An asset manager can review the saved records together.",
+  helpAction: "Select materials sharing a licence and open Usage rights to register and verify together, or register only for a colleague to review. Documents are optional.",
   search: "Search assets",
   placeholder: "Search by asset name",
   type: "Asset type",
@@ -305,6 +325,16 @@ const en: Record<keyof typeof zh, string> = {
 };
 
 const vi: Record<keyof typeof zh, string> = {
+  adoptedVisual: "Tạo hình đã chọn · v{{version}}",
+  loadingThumbnail: "Đang tải ảnh xem trước",
+  retryThumbnail: "Không thể xem trước {{name}}. Thử lại",
+  openShotList: "Xem {{count}} cảnh quay dùng {{name}} trong tập này",
+  shotListTitle: "Cảnh quay có {{name}}",
+  shotListLoading: "Đang tải cảnh quay trong tập…",
+  shotListFailed: "Không thể tải cảnh quay trong tập.",
+  shotListEmpty: "Hiện chưa có cảnh quay nào trong tập dùng tài sản này.",
+  unassignedScene: "Chưa xác định phân cảnh",
+  boardDetails: "Chi tiết bảng phân cảnh",
   pageSelect: "Chọn cả trang",
   clearSelection: "Bỏ chọn",
   registerMany: "Đăng ký quyền hàng loạt",
@@ -350,7 +380,7 @@ const vi: Record<keyof typeof zh, string> = {
   help: "Cách đăng ký quyền sử dụng tư liệu?",
   helpBody:
     "Ghi nhận ai cho phép nhóm sử dụng tư liệu và trong dự án nào. Bạn có thể chỉnh sửa tài sản vừa trích xuất. Hãy kiểm tra giấy phép trước khi sử dụng ở dự án khác hoặc bàn giao.",
-  helpAction: "Với các tài sản dùng chung giấy phép, hãy chọn chúng để đăng ký hàng loạt. Có thể đính kèm tài liệu. Sau khi lưu, người quản lý có thể xác minh cả nhóm.",
+  helpAction: "Chọn những tài sản cùng giấy phép và mở Quyền sử dụng để đăng ký, xác nhận cùng lúc hoặc chỉ đăng ký để đồng nghiệp kiểm tra. Tài liệu đính kèm không bắt buộc.",
   search: "Tìm tài sản",
   placeholder: "Nhập tên tài sản",
   type: "Loại tài sản",

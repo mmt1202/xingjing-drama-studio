@@ -380,6 +380,9 @@ export function AppRoutes() {
         <Route path="/app/workspaces/:workspaceId/projects/:projectId/:surface">
           <AuthGuard><ProjectBusinessPage /></AuthGuard>
         </Route>
+        <Route path="/app/workspaces/:workspaceId/projects/:projectId">
+          <AuthGuard><ProjectBusinessPage /></AuthGuard>
+        </Route>
         <Route path="/app/workspaces/:workspaceId/admin/:surface">
           <AuthGuard><AdminBusinessPage /></AuthGuard>
         </Route>

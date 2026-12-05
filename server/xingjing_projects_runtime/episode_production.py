@@ -10,7 +10,8 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lib.episode_editor import EpisodeEdit, EpisodeEditError, EpisodeProduction
-from server.xingjing_assets_persistence.repository import AssetRow
+from server.xingjing_assets_persistence.repository import AssetRow, episode_appearances
+from server.xingjing_assets_persistence.repository import AuditRow as AssetAuditRow
 from server.xingjing_compliance_persistence.repository import DeliveryRow, ReviewRow
 from server.xingjing_content_persistence.repository import ScriptRow, ScriptVersionRow
 from server.xingjing_editing_persistence.models import FinalVideoVersionRow, TimelineHeadRow
@@ -19,6 +20,7 @@ from server.xingjing_storyboard.errors import ContractViolation
 from server.xingjing_storyboard.models import FrozenStoryboard
 from server.xingjing_storyboard_persistence.repository import StoryboardRow
 
+from .episode_sources import working_range_matches
 from .episode_sources_models import EpisodeWorkingScriptRow
 
 
@@ -73,8 +75,34 @@ async def production_catalog(
             )
             .order_by(AssetRow.asset_id)
         )
+        members: dict[tuple[str, str], dict] = {}
+        excluded: set[tuple[str, str]] = set()
         for asset in assets:
-            frozen = asset.frozen_snapshot
+            members[(str(asset.frozen_snapshot.get("snapshot_id", "")), asset.asset_id)] = {
+                "asset": asset,
+                "frozen": asset.frozen_snapshot,
+            }
+        reused = await session.execute(
+            episode_appearances(context.tenant_id, context.workspace_id, project_id)
+            .join(
+                AssetRow,
+                (AssetRow.tenant_id == AssetAuditRow.tenant_id)
+                & (AssetRow.workspace_id == AssetAuditRow.workspace_id)
+                & (AssetRow.asset_id == AssetAuditRow.asset_id),
+            )
+            .where(AssetRow.owner_project_id == project_id)
+            .with_only_columns(AssetRow, AssetAuditRow.after_payload)
+        )
+        for asset, payload in reused:
+            occurrence = payload.get("appearance")
+            if isinstance(occurrence, dict) and isinstance(snapshot_id := occurrence.get("snapshot_id"), str):
+                members[(snapshot_id, asset.asset_id)] = {"asset": asset, "frozen": occurrence}
+                if isinstance(replaced := payload.get("replaces"), str):
+                    excluded.add((snapshot_id, replaced))
+        for member_key, membership in members.items():
+            if member_key in excluded:
+                continue
+            asset, frozen = membership["asset"], membership["frozen"]
             identity = str(frozen.get("snapshot_id", ""))
             if not identity:
                 continue
@@ -133,6 +161,9 @@ async def production_catalog(
                 "version": row.version,
                 "frozen": _frozen_board_valid(row.payload),
                 "shots": len(shots) if isinstance(shots := row.payload.get("shots"), list) else 0,
+                "withMedia": sum(1 for shot in shots if isinstance(shot, dict) and shot.get("selected_media_id"))
+                if isinstance(shots, list)
+                else 0,
             }
             for row in board_rows
         ]
@@ -155,6 +186,7 @@ async def production_catalog(
                 "target": row.target,
                 "format": row.format,
                 "status": row.status,
+                "hasFile": bool(row.download_path and row.size_bytes and row.content_sha256 and row.object_key),
                 "createdAt": row.created_at.isoformat(),
             }
             for row in delivery_rows
@@ -252,13 +284,8 @@ async def validate_production_edits(
             source_digest = (
                 (source.get("digest") or hashlib.sha256(source["text"].encode("utf-8")).hexdigest()) if source else None
             )
-            if (
-                link.episode != edit.episode
-                or selected is None
-                or selected.source_file != link.source_ref.get("sourceId")
-                or selected.start != link.source_ref.get("start")
-                or selected.end != link.source_ref.get("end")
-                or source_digest != link.source_ref.get("digest")
+            if link.episode != edit.episode or not working_range_matches(
+                link.source_ref, selected.model_dump() if selected else None, source_digest
             ):
                 raise EpisodeEditError("EPISODE_WORKING_SCRIPT_SOURCE_MISMATCH", 409)
         previous = old.get(edit.episode, {})

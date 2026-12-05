@@ -18,6 +18,9 @@ export interface EditingPreview {
 export interface EditingSourceVersion {
   readonly asset_id: string;
   readonly title?: string | null;
+  readonly episode_number?: number | null;
+  readonly episode_start_ms?: number;
+  readonly shot_id?: string | null;
   readonly version_id: string;
   readonly duration_ms: number;
   readonly content_sha256: string;
@@ -26,6 +29,9 @@ export interface EditingSourceVersion {
 
 export interface EditingClip {
   readonly clip_id: string;
+  readonly shot_id?: string | null;
+  readonly source_object_key?: string | null;
+  readonly source_asset_id?: string;
   readonly source_version_id: string;
   readonly source_in_ms: number;
   readonly source_out_ms: number;
@@ -83,6 +89,10 @@ export interface CreateTimelineInput {
   readonly episodeId: string;
   readonly sourceVersionId: string;
   readonly sourceOutMs: number;
+  readonly episodeTracks?: readonly {kind: EditingSourceVersion["media_kind"]; clips: readonly {
+    shotId?: string; versionId: string; length: number; start: number;
+  }[]}[];
+  readonly requestKey?: string;
 }
 
 export interface ReplaceClipInput {
@@ -182,6 +192,7 @@ export interface SubmitRenderInput {
   readonly profile: RenderProfileInput;
   readonly deadlineAt: string;
   readonly maxAttempts: number;
+  readonly requestKey?: string;
 }
 
 export class EditingApiError extends Error {
@@ -273,9 +284,9 @@ export function createEditingApi({
         `${projectPath(projectId)}/timelines?${params.toString()}`,
       );
     },
-    listSources: (projectId: string) =>
+    listSources: (projectId: string, offset?: number) =>
       request<EditingSourceVersion[]>(
-        `${projectPath(projectId)}/timeline-sources`,
+        `${projectPath(projectId)}/timeline-sources` + (offset === undefined ? "" : "?limit=100&offset="+offset),
       ),
     listRenderTasks: (projectId: string) =>
       request<EditingRenderTask[]>(`${projectPath(projectId)}/render-tasks`),
@@ -319,10 +330,16 @@ export function createEditingApi({
     createTimeline: (projectId: string, input: CreateTimelineInput) =>
       request<EditingPreview>(`${projectPath(projectId)}/timelines`, {
         method: "POST",
-        headers: { "Idempotency-Key": createIdempotencyKey() },
+        headers: { "Idempotency-Key": input.requestKey ?? createIdempotencyKey() },
         body: JSON.stringify({
           episode_id: input.episodeId,
-          tracks: [
+          tracks: input.episodeTracks?.map((track, ti) => ({
+            track_id: "track-" + (ti+1), kind: track.kind,
+            clips: track.clips.map((clip,ci) => ({
+              clip_id: "clip-" + (ti+1) + "-" + (ci+1), shot_id: clip.shotId, source_version_id:clip.versionId,
+              source_in_ms:0, source_out_ms:clip.length, timeline_start_ms:clip.start, timeline_end_ms:clip.start+clip.length,
+            })),
+          })) ?? [
             {
               track_id: `video-${createIdempotencyKey()}`,
               kind: "video",
@@ -422,8 +439,9 @@ export function createEditingApi({
                   source_version_id: source.version_id,
                   source_in_ms: 0,
                   source_out_ms: source.duration_ms,
-                  timeline_start_ms: 0,
-                  timeline_end_ms: source.duration_ms,
+                  timeline_start_ms: source.episode_start_ms ?? 0,
+                  timeline_end_ms: (source.episode_start_ms ?? 0) + source.duration_ms,
+                  ...(source.shot_id ? {shot_id:source.shot_id} : {}),
                   volume_milli: 1000,
                   effects: {},
                 },
@@ -436,6 +454,8 @@ export function createEditingApi({
       request<EditingRenderTask>(
         `${projectPath(projectId)}/render-tasks/${encodeURIComponent(taskId)}`,
       ),
+    getRenderQuote: (projectId: string, timelineId: string) => request<{currency:string;estimatedMinor:number;version:string}>(
+      projectPath(projectId) + "/timelines/" + encodeURIComponent(timelineId) + "/render-quote"),
     cancelRender: (
       projectId: string,
       taskId: string,
@@ -470,7 +490,7 @@ export function createEditingApi({
     submitRender: (projectId: string, input: SubmitRenderInput) =>
       request<EditingRenderTask>(`${projectPath(projectId)}/render-tasks`, {
         method: "POST",
-        headers: { "Idempotency-Key": createIdempotencyKey() },
+        headers: { "Idempotency-Key": input.requestKey ?? createIdempotencyKey() },
         body: JSON.stringify({
           timeline_id: input.preview.timeline_id,
           timeline_version_id: input.preview.timeline_version_id,
@@ -483,4 +503,5 @@ export function createEditingApi({
   };
 }
 
-export type EditingApi = ReturnType<typeof createEditingApi>;
+type EditingClient = ReturnType<typeof createEditingApi>;
+export type EditingApi = Omit<EditingClient, "getRenderQuote"> & Partial<Pick<EditingClient, "getRenderQuote">>;

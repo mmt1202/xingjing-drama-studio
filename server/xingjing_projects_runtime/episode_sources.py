@@ -48,6 +48,18 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def working_range_matches(reference: dict, selected: dict | None, source_digest: str | None) -> bool:
+    if not source_digest or source_digest != reference.get("digest"):
+        return False
+    if "legacyEpisodeRange" in reference:
+        # A legacy final script can be the only recorded source for an episode.
+        return selected == reference["legacyEpisodeRange"]
+    return bool(selected) and all(
+        (selected or {}).get(field) == reference.get(target)
+        for field, target in (("source_file", "sourceId"), ("start", "start"), ("end", "end"))
+    )
+
+
 def scoped(model: Any, context: TrustedWorkspaceContext, project_id: str):
     project_column = model.id if model is ProjectRow else model.project_id
     return (
@@ -289,14 +301,10 @@ async def enrich_working_scripts(
     for episode in snapshot["items"]:
         item = latest.get(episode["episode"])
         if item:
-            selected = episode.get("sourceRange") or {}
-            item["rangeMatches"] = (
-                not {"source_missing", "source_changed"}.intersection(episode.get("issues", []))
-                and current_digests.get(item["sourceRef"]["sourceId"]) == item["sourceRef"]["digest"]
-                and all(
-                    selected.get(field) == item["sourceRef"].get(target)
-                    for field, target in (("source_file", "sourceId"), ("start", "start"), ("end", "end"))
-                )
+            item["rangeMatches"] = not {"source_missing", "source_changed"}.intersection(
+                episode.get("issues", [])
+            ) and working_range_matches(
+                item["sourceRef"], episode.get("sourceRange"), current_digests.get(item["sourceRef"]["sourceId"])
             )
             episode["workingScript"] = item
     return snapshot

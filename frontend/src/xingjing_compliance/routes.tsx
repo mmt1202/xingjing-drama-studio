@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useState, type ComponentType } from "react";
+import { useSearch } from "wouter";
+import { useOptionalProjectFlow } from "@/xingjing_creator_projects/ProjectFlowShell";
+import { EpisodeExport } from "./EpisodeExport";
 
 import { createComplianceExportApi } from "./api";
 import { ComplianceExportPanel, type ComplianceExportPanelProps } from "./ComplianceExportPanel";
@@ -15,11 +18,18 @@ export interface ComplianceRouteProps {
 
 export function ComplianceDeliveryPage({ pageId = "CR-018", projectId, projectVersion, target, coverSelectionId, api: suppliedApi }: ComplianceRouteProps) {
   const api = useMemo(() => suppliedApi ?? createComplianceExportApi(), [suppliedApi]);
+  const flow = useOptionalProjectFlow();
+  const episodeNumber = new URLSearchParams(useSearch()).get("episodeId");
+  const episode = flow?.data.episodes.find(item => String(item.episode) === episodeNumber);
   const scope = useMemo<ComplianceScope | null>(() => {
     const version = projectVersion?.trim();
     const exportTarget = target?.trim();
     return version && exportTarget ? { projectId, projectVersion: version, target: exportTarget, ...(coverSelectionId ? { coverSelectionId } : {}) } : null;
   }, [projectId, projectVersion, target, coverSelectionId]);
+  if (flow && episode && pageId === "CR-031") {
+    const goal = target || flow.data.project.targetPlatform;
+    return <EpisodeExport key={[projectId, episodeNumber, episode.finalVersionId, projectVersion, goal].join("/")} api={api} episode={episode} requested={projectVersion} target={goal} />;
+  }
   if (!scope) return <ComplianceContextPicker api={api} projectId={projectId} pageId={pageId} />;
   const props: ComplianceExportPanelProps = { api, scope, pageId };
   return <main className="mx-auto max-w-6xl p-6"><ComplianceExportPanel {...props} /></main>;

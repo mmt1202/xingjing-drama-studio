@@ -566,6 +566,7 @@ class BudgetAdmissionService:
         *,
         request: GenerationRequest,
         permissions: frozenset[str],
+        submission_key: str | None = None,
     ) -> BudgetTarget | None:
         parameters = request.parameters
         source_keys = [key for key in ("storyboard_id", "asset_id", "cover_plan_id") if parameters.get(key) is not None]
@@ -606,7 +607,21 @@ class BudgetAdmissionService:
                 board = Storyboard.from_dict(payload)
                 version = next(item for item in board.versions if item.number == parameters.get("storyboard_version"))
                 shot = next(item for item in version.shots if item.shot_id == parameters.get("shot_id"))
-                if request.prompt != shot.prompt:
+                expected_prompt = shot.prompt
+                if submission_key and submission_key.startswith("m05-generation:"):
+                    current = next(item for item in board.shots if item.shot_id == shot.shot_id)
+                    prepared = current.generation_submission
+                    if not (
+                        prepared
+                        and prepared.get("state") == "pending"
+                        and prepared.get("dispatch_token")
+                        and prepared.get("idempotency_key") == submission_key
+                        and prepared.get("source_version") == version.number
+                        and prepared.get("media_type") == request.media_type.value
+                    ):
+                        raise ValueError("shot submission differs")
+                    expected_prompt = prepared.get("production_prompt", shot.prompt)
+                if request.prompt != expected_prompt:
                     raise ValueError("prompt differs")
                 target = BudgetTarget(
                     "episode",

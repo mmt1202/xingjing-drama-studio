@@ -16,9 +16,11 @@ import lib.agent_session_store.models  # noqa: F401  ensure tables registered
 
 # Import all models so their tables are included in metadata
 import lib.db.models  # noqa: F401
+import server.xingjing_creative_assistant.models  # noqa: F401
 from alembic import context
 from lib.db.base import Base
 from lib.db.engine import get_database_url
+from server.xingjing_ai.models import AiBase
 
 # Alembic Config object
 config = context.config
@@ -29,7 +31,7 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 # Use ORM metadata for autogenerate
-target_metadata = Base.metadata
+target_metadata = [Base.metadata, AiBase.metadata]
 
 
 def run_migrations_offline() -> None:

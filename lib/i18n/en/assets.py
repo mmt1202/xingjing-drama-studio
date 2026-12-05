@@ -1,6 +1,13 @@
 MESSAGES = {
+    "ai_draft_output_limit": "The model reached its output limit before finishing the draft. Try drafting a smaller section or lowering the reasoning effort.",
+    "ai_draft_timeout": "The model took too long to respond and drafting has ended. You can start a new draft.",
+    "asset_joint_speech_use_characters": "For this joint line, use each character’s design separately in the shot.",
+    "asset_generation_preview_changed": "The production inputs have changed. Review the prompt and reference images again before submitting.",
+    "asset_profile_vision_required": "The drafting model cannot read images. Choose a vision-capable model or remove the attachments before drafting.",
+    "asset_profile_reference_unavailable": "A draft attachment could not be read. Remove the unavailable file or attach the image or video again.",
     "asset_profile_input_invalid": "Some of the draft is too long or invalid. Shorten it and try again.",
     "asset_profile_in_progress": "This asset draft is being prepared. Try again shortly.",
+    "asset_profile_not_recoverable": "No completed reply is available for this draft. You can request a new draft.",
     "asset_profile_unavailable": "The asset draft could not be generated. Continue editing or try again later.",
     "asset_not_found": "Asset '{name}' does not exist",
     "asset_already_exists": "An asset named '{name}' already exists under the same type",

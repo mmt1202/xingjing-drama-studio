@@ -1,17 +1,24 @@
 # pyright: reportMissingImports=false
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import asdict
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
+from pydantic import TypeAdapter
 from sqlalchemy.exc import SQLAlchemyError
 
-from lib.i18n import get_translator
+from lib import ai_runtime
+from lib.db import async_session_factory
+from lib.i18n import get_locale, get_translator
+from lib.text_backends.base import TextTaskType
+from server.xingjing_ai.models import AiExecution
+from server.xingjing_ai.service import AiConfigurationError, bind_options, record_execution
 from server.xingjing_content import (
     ApplyAnalysisCommand,
     ConfirmDirectorProfileCommand,
@@ -22,15 +29,33 @@ from server.xingjing_content import (
     ReviseScriptCommand,
     SetDirectorProfileCommand,
 )
-from server.xingjing_content.ai import MAX_AI_INPUT_CHARS, AnalyzedScript, ContentAiInputTooLarge
+from server.xingjing_content.ai import (
+    MAX_AI_INPUT_CHARS,
+    AnalyzedScript,
+    ContentAiInputTooLarge,
+    describe_script_trace,
+)
 from server.xingjing_content.ingest import extract_script_text
-from server.xingjing_content.models import ScriptDocument, ScriptVersion
+from server.xingjing_content.models import ContentAnalysis, ScriptDocument, ScriptVersion
+from server.xingjing_content.parser import scene_heading_offsets
 from server.xingjing_content.recognition import source_recognition
 from server.xingjing_identity_context import TrustedWorkspaceContext
 
 from .dependencies import ContentHttpDependencies, ContentRuntimeUnavailable
 
 _configured_dependencies: ContentHttpDependencies | None = None
+_SCRIPT_TASK_TYPES = {
+    "analyze": TextTaskType.SCRIPT,
+    "rewrite": TextTaskType.REWRITE,
+    "generateDirector": TextTaskType.DIRECTOR,
+    "suggestPassage": TextTaskType.PASSAGE,
+}
+
+
+class _ScriptCreativeOptions(TypedDict, total=False):
+    instruction: str
+    exact_dialogues: tuple[str, ...]
+    approved_prompt: str
 
 
 class ContentHttpError(RuntimeError):
@@ -66,6 +91,8 @@ class ContentContractRoute(APIRoute):
                 return _error_response(request, code, error.status_code)
             except ContentAiInputTooLarge as error:
                 return _error_response(request, str(error), status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, error.details)
+            except AiConfigurationError as error:
+                return _error_response(request, error.code, error.status, error.details)
             except ValueError as error:
                 code = str(error) or "INVALID_REQUEST"
                 if code == "CONTENT_AI_REQUEST_IN_PROGRESS":
@@ -85,7 +112,7 @@ class ContentContractRoute(APIRoute):
                     "CONTENT_AI_LEGACY_RESULT_REQUIRES_NEW_OPERATION",
                 }:
                     return _error_response(request, code, status.HTTP_409_CONFLICT)
-                if code == "SCRIPT_AI_STRUCTURE_INVALID":
+                if code in {"SCRIPT_AI_STRUCTURE_INVALID", "SCRIPT_EXACT_DIALOGUE_MISSING"}:
                     return _error_response(request, code, status.HTTP_422_UNPROCESSABLE_CONTENT)
                 return _error_response(request, code, status.HTTP_400_BAD_REQUEST)
 
@@ -98,7 +125,13 @@ def create_content_router(dependencies: ContentHttpDependencies) -> APIRouter:
     @result.get("/projects/{project_id}/content-ai-readiness")
     async def content_ai_readiness(request: Request, project_id: str):
         context = await _context(request, project_id, dependencies, "script.view")
-        readiness = await dependencies.ai_service_for(context, project_id).readiness()
+        options = dict(request.query_params)
+        task_kind = options.pop("taskKind", TextTaskType.SCRIPT)
+        if task_kind not in _SCRIPT_TASK_TYPES.values():
+            raise ContentHttpError("INVALID_ACTION_PAYLOAD")
+        if options:
+            bind_options(task_kind, {"aiOptions": options})
+        readiness = await dependencies.ai_service_for(context, project_id).readiness(TextTaskType(task_kind))
         return _success(context, readiness)
 
     @result.get("/projects/{project_id}/script-catalog")
@@ -178,6 +211,13 @@ def create_content_router(dependencies: ContentHttpDependencies) -> APIRouter:
         context = await _context(request, project_id, dependencies, permission)
         service = dependencies.service_for(context)
         payload = _object(body.get("payload"), "INVALID_ACTION_PAYLOAD")
+        task_kind = _SCRIPT_TASK_TYPES.get(action)
+        if task_kind:
+            bind_options(task_kind, body)
+        ai_service = dependencies.ai_service_for(context, project_id) if task_kind else None
+        candidate_only = body.get("candidateOnly", True)
+        if not isinstance(candidate_only, bool):
+            raise ContentHttpError("INVALID_ACTION_PAYLOAD")
         if action == "compareVersions":
             document = _project_script(service, context, project_id, _required_text(body, "targetId"))
             return _success(
@@ -186,6 +226,35 @@ def create_content_router(dependencies: ContentHttpDependencies) -> APIRouter:
                     "comparison": _compare_versions(
                         document, _positive(payload, "baselineVersion"), _positive(payload, "candidateVersion")
                     )
+                },
+            )
+        if action == "prepareCreativePrompt":
+            document = _project_script(service, context, project_id, _required_text(body, "targetId"))
+            if document.revision != _if_match(request):
+                raise ContentConflict("VERSION_CONFLICT")
+            if document.locked_version_number is not None:
+                raise ValueError("SCRIPT_FROZEN")
+            for_action = _required_text(payload, "forAction")
+            trace = describe_script_trace(
+                document,
+                for_action,
+                _script_instruction(payload),
+                _exact_dialogues(payload) if for_action == "analyze" else (),
+                _literal_text(payload, "approvedPrompt") if "approvedPrompt" in payload else None,
+            )
+            preview_kind = _SCRIPT_TASK_TYPES[for_action]
+            bind_options(preview_kind, body)
+            if ai_runtime.resolve_execution is not None:
+                snapshot = await ai_runtime.resolve_execution(preview_kind, project_id, preview=True)
+                if snapshot:
+                    trace["settings"].update(snapshot["config"])
+            return _success(
+                context,
+                {
+                    "prompt": trace["prompt"],
+                    "systemPrompt": trace.get("systemPrompt"),
+                    "sources": trace["sources"],
+                    "trace": trace,
                 },
             )
         key = request.headers.get("Idempotency-Key", "").strip()
@@ -218,12 +287,64 @@ def create_content_router(dependencies: ContentHttpDependencies) -> APIRouter:
                         _required_text(payload, "changeSummary"),
                     )
                 )
-            elif action == "setDirectorProfile":
-                document = service.set_director_profile(
-                    SetDirectorProfileCommand(
-                        context.workspace_id, script_id, expected, key, _profile(payload), actor_id=context.actor_id
-                    )
+            elif action == "replacePassage":
+                document = service.replace_passage(
+                    workspace_id=context.workspace_id,
+                    script_id=script_id,
+                    expected_revision=expected,
+                    idempotency_key=key,
+                    original=_literal_text(payload, "originalText"),
+                    replacement=_literal_text(payload, "replacementText", allow_empty=True),
+                    paragraph_id=_literal_text(payload, "paragraphId") if "paragraphId" in payload else None,
                 )
+            elif action == "adoptAiCandidate":
+                async with async_session_factory() as session:
+                    execution = await session.get(AiExecution, _required_text(payload, "executionId"))
+                if (
+                    execution is None
+                    or execution.workspace_id != context.workspace_id
+                    or execution.project_id != project_id
+                    or not execution.candidate
+                    or execution.candidate.get("scriptId") != script_id
+                ):
+                    raise ContentHttpError("AI_EXECUTION_NOT_FOUND", 404)
+                candidate = execution.candidate
+                if expected != candidate["revision"]:
+                    raise ContentHttpError("VERSION_CONFLICT", 409)
+                adoption_key = f"ai-adopt:{execution.id}"
+                if candidate["action"] == "analyze":
+                    document = service.apply_analysis(
+                        ApplyAnalysisCommand(
+                            context.workspace_id,
+                            script_id,
+                            expected,
+                            adoption_key,
+                            TypeAdapter(ContentAnalysis).validate_python(candidate["analysis"]),
+                            candidate["content"],
+                        )
+                    )
+                elif candidate["action"] == "rewrite":
+                    document = service.revise_script(
+                        ReviseScriptCommand(
+                            context.workspace_id,
+                            script_id,
+                            expected,
+                            candidate["content"],
+                            adoption_key,
+                            candidate["summary"],
+                        )
+                    )
+                else:
+                    raise ContentHttpError("INVALID_ACTION_PAYLOAD")
+                await record_execution(execution.snapshot, status="adopted")
+            elif action in {"setDirectorProfile", "confirmProduction"}:
+                command = SetDirectorProfileCommand(
+                    context.workspace_id, script_id, expected, key, _profile(payload), actor_id=context.actor_id
+                )
+                if action == "confirmProduction":
+                    document = service.confirm_production_script(command)
+                else:
+                    document = service.set_director_profile(command)
             elif action == "confirmDirectorProfile":
                 note = payload.get("note", "")
                 if not isinstance(note, str):
@@ -256,11 +377,43 @@ def create_content_router(dependencies: ContentHttpDependencies) -> APIRouter:
                     reason=_required_text(payload, "reason"),
                 )
             elif action == "analyze":
-                analyzed = await dependencies.ai_service_for(context, project_id).analyze(
+                assert ai_service is not None
+                creative_options: _ScriptCreativeOptions = {}
+                if "instruction" in payload:
+                    creative_options["instruction"] = _script_instruction(payload)
+                if "exactDialogues" in payload:
+                    creative_options["exact_dialogues"] = _exact_dialogues(payload)
+                if "approvedPrompt" in payload:
+                    creative_options["approved_prompt"] = _literal_text(payload, "approvedPrompt")
+                analyzed = await ai_service.analyze(
                     _project_script(service, context, project_id, script_id),
                     expected_revision=expected,
                     idempotency_key=key,
+                    **creative_options,
                 )
+                snapshot = getattr(ai_service, "ai_execution", None)
+                if candidate_only and snapshot and isinstance(analyzed, AnalyzedScript):
+                    await record_execution(
+                        snapshot,
+                        candidate={
+                            "action": action,
+                            "scriptId": script_id,
+                            "revision": expected,
+                            "content": analyzed.content,
+                            "analysis": asdict(analyzed.analysis),
+                            "original": _project_script(
+                                service, context, project_id, script_id
+                            ).current_version.source_content,
+                        },
+                    )
+                    return _success(
+                        context,
+                        {
+                            "script": _script(_project_script(service, context, project_id, script_id), request),
+                            "aiExecution": snapshot,
+                            "candidateReady": True,
+                        },
+                    )
                 document = service.apply_analysis(
                     ApplyAnalysisCommand(
                         context.workspace_id,
@@ -272,7 +425,8 @@ def create_content_router(dependencies: ContentHttpDependencies) -> APIRouter:
                     )
                 )
             elif action == "generateDirector":
-                profile = await dependencies.ai_service_for(context, project_id).direct(
+                assert ai_service is not None
+                profile = await ai_service.direct(
                     _project_script(service, context, project_id, script_id),
                     expected_revision=expected,
                     idempotency_key=key,
@@ -282,13 +436,54 @@ def create_content_router(dependencies: ContentHttpDependencies) -> APIRouter:
                         context.workspace_id, script_id, expected, key, profile, origin="ai", actor_id=context.actor_id
                     )
                 )
+            elif action == "suggestPassage":
+                assert ai_service is not None
+                suggestion = await ai_service.suggest_passage(
+                    _project_script(service, context, project_id, script_id),
+                    expected_revision=expected,
+                    paragraph_id=_required_text(payload, "paragraphId"),
+                    idempotency_key=key,
+                    locale=get_locale(request),
+                )
+                return _success(
+                    context, {"suggestion": suggestion, "aiExecution": getattr(ai_service, "ai_execution", None)}
+                )
             elif action == "rewrite":
-                content, summary = await dependencies.ai_service_for(context, project_id).rewrite(
+                assert ai_service is not None
+                content, summary = await ai_service.rewrite(
                     _project_script(service, context, project_id, script_id),
                     expected_revision=expected,
                     instruction=_required_text(payload, "instruction"),
                     idempotency_key=key,
+                    **(
+                        {"approved_prompt": _literal_text(payload, "approvedPrompt")}
+                        if "approvedPrompt" in payload
+                        else {}
+                    ),
                 )
+                snapshot = getattr(ai_service, "ai_execution", None)
+                if candidate_only and snapshot:
+                    await record_execution(
+                        snapshot,
+                        candidate={
+                            "action": action,
+                            "scriptId": script_id,
+                            "revision": expected,
+                            "content": content,
+                            "summary": summary,
+                            "original": _project_script(
+                                service, context, project_id, script_id
+                            ).current_version.source_content,
+                        },
+                    )
+                    return _success(
+                        context,
+                        {
+                            "script": _script(_project_script(service, context, project_id, script_id), request),
+                            "aiExecution": snapshot,
+                            "candidateReady": True,
+                        },
+                    )
                 document = service.revise_script(
                     ReviseScriptCommand(
                         context.workspace_id,
@@ -301,7 +496,13 @@ def create_content_router(dependencies: ContentHttpDependencies) -> APIRouter:
                 )
             else:
                 raise ContentHttpError("UNSUPPORTED_SCRIPT_ACTION")
-        return _success(context, {"script": _script(document, request)})
+        return _success(
+            context,
+            {
+                "script": _script(document, request),
+                **({"aiExecution": getattr(ai_service, "ai_execution", None)} if ai_service else {}),
+            },
+        )
 
     @result.post("/projects/{project_id}/scripts/imports")
     async def import_script_file(
@@ -391,6 +592,39 @@ def _required_text(value: Mapping[str, object], key: str) -> str:
     if not isinstance(item, str) or not item.strip():
         raise ContentHttpError(f"{key.upper()}_REQUIRED")
     return item.strip()
+
+
+def _literal_text(value: Mapping[str, object], key: str, *, allow_empty: bool = False) -> str:
+    item = value.get(key)
+    if not isinstance(item, str) or (not allow_empty and not item.strip()):
+        raise ContentHttpError("INVALID_ACTION_PAYLOAD")
+    return item
+
+
+def _script_instruction(value: Mapping[str, object]) -> str:
+    return _literal_text(value, "instruction", allow_empty=True) if "instruction" in value else ""
+
+
+def _exact_dialogues(value: Mapping[str, object]) -> tuple[str, ...]:
+    items = value.get("exactDialogues", [])
+    if (
+        not isinstance(items, list)
+        or len(items) > 20
+        or any(
+            not isinstance(item, str) or not item.strip() or len(item) > 1000 or "\n" in item or "\r" in item
+            for item in items
+        )
+    ):
+        raise ContentHttpError("INVALID_ACTION_PAYLOAD")
+    return tuple(_spoken_words(item) for item in items)
+
+
+def _spoken_words(value: str) -> str:
+    # A pasted novel sentence can include a speech tag outside the quoted line.
+    quoted = re.fullmatch(r'[^“”"]*(?:“([^“”]+)”|"([^"]+)")\s*', value)
+    if quoted is None:
+        return value
+    return quoted.group(1) if quoted.group(1) is not None else quoted.group(2)
 
 
 def _integer(
@@ -502,6 +736,7 @@ def _profile_projection(profile: DirectorProfile) -> dict[str, object]:
 
 def _version_payload(version: ScriptVersion, document: ScriptDocument, request: Request) -> dict[str, object]:
     analysis = version.analysis
+    heading_offsets = scene_heading_offsets(version.source_content)
     mappings = document.mapping_projection(version)
     issue_keys = {
         "SCRIPT_PREFIX_CONTENT_UNPARSED": "script_prefix_content_unparsed",
@@ -518,6 +753,7 @@ def _version_payload(version: ScriptVersion, document: ScriptDocument, request: 
         "scenes": [
             {
                 "sceneId": scene.scene_id,
+                "headingStart": heading_offsets[index] if len(heading_offsets) == len(version.scenes) else None,
                 "heading": {
                     "location": scene.heading.location,
                     "timeOfDay": scene.heading.time_of_day,
@@ -534,7 +770,7 @@ def _version_payload(version: ScriptVersion, document: ScriptDocument, request: 
                     for paragraph in scene.paragraphs
                 ],
             }
-            for scene in version.scenes
+            for index, scene in enumerate(version.scenes)
         ],
         "scriptMappings": [
             {

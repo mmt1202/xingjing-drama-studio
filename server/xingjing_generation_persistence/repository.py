@@ -632,7 +632,11 @@ class SqlAlchemyGenerationTaskRepository:
                     raise GenerationBillingError("GENERATION_WORKSPACE_CONCURRENCY_LIMIT")
                 if self._budget_guard is not None and budget_scope is not None:
                     target = await self._budget_guard.resolve_generation_target(
-                        session, budget_scope, request=task.request, permissions=budget_permissions
+                        session,
+                        budget_scope,
+                        request=task.request,
+                        permissions=budget_permissions,
+                        submission_key=task.idempotency_key,
                     )
                     await self._budget_guard.check_reservation(
                         session,
@@ -847,6 +851,27 @@ class SqlAlchemyGenerationTaskRepository:
             ).scalar_one_or_none()
             return None if row is None else GenerationTask.model_validate(row.snapshot)
 
+    async def completed_outputs(
+        self, workspace_id: str, project_id: str, task_ids: set[str]
+    ) -> dict[str, GenerationTask]:
+        found: dict[str, GenerationTask] = {}
+        identifiers = tuple(task_ids)
+        async with self._session_factory() as session:
+            for offset in range(0, len(identifiers), 400):
+                snapshots = await session.scalars(
+                    select(TaskRow.snapshot).where(
+                        TaskRow.workspace_id == workspace_id,
+                        TaskRow.project_id == project_id,
+                        TaskRow.task_id.in_(identifiers[offset : offset + 400]),
+                        TaskRow.status == TaskStatus.SUCCEEDED.value,
+                    )
+                )
+                for snapshot in snapshots:
+                    task = GenerationTask.model_validate(snapshot)
+                    if task.output_asset_ids:
+                        found[task.task_id] = task
+        return found
+
     @staticmethod
     def _character_image_scope(workspace_id: str, project_id: str, asset_id: str):
         request = TaskRow.snapshot["request"]
@@ -877,7 +902,14 @@ class SqlAlchemyGenerationTaskRepository:
         return GenerationTask.model_validate(snapshot) if snapshot else None
 
     async def character_artworks(
-        self, workspace_id: str, project_id: str, asset_id: str, offset: int, limit: int
+        self,
+        workspace_id: str,
+        project_id: str,
+        asset_id: str,
+        offset: int,
+        limit: int,
+        *,
+        capability: str | None = None,
     ) -> tuple[list[CharacterArtwork], int]:
         request = TaskRow.snapshot["request"]
         artwork = GeneratedAssetRow
@@ -891,6 +923,8 @@ class SqlAlchemyGenerationTaskRepository:
                 artwork.media_type == "image",
             )
         )
+        if capability is not None:
+            statement = statement.where(request["capability"].as_string() == capability)
         async with self._session_factory() as session:
             total = await session.scalar(select(func.count()).select_from(statement.subquery()))
             rows = (
@@ -899,13 +933,13 @@ class SqlAlchemyGenerationTaskRepository:
                 )
             ).all()
         images: list[CharacterArtwork] = []
-        for image_id, created, capability, parameters in rows:
+        for image_id, created, image_capability, parameters in rows:
             items = parameters.get("items")
             views = tuple(item for item in items if isinstance(item, str)) if isinstance(items, list) else ()
             direction = parameters.get("direction")
             images.append(
                 CharacterArtwork(
-                    image_id, capability, _utc(created), views, direction if isinstance(direction, str) else ""
+                    image_id, image_capability, _utc(created), views, direction if isinstance(direction, str) else ""
                 )
             )
         return images, total or 0
@@ -1288,6 +1322,40 @@ class SqlAlchemyGenerationTaskRepository:
                 raise VersionConflict("legacy dispatch project mapping conflict")
             await s.flush()
             return _dispatch(row)
+
+    async def save_imported_media(self, task: GenerationTask, asset: GeneratedAsset) -> GenerationTask:
+        """Publish a creator-supplied file and its import receipt in one transaction."""
+        self._validate_generated_asset_for_task(asset, task)
+        if (
+            task.request.capability != "media_import"
+            or task.status != TaskStatus.SUCCEEDED
+            or task.output_asset_ids != (asset.asset_id,)
+        ):
+            raise ValueError("GENERATION_INPUT_ASSET_REFERENCE_INVALID")
+        try:
+            async with self._session_factory.begin() as session:
+                session.add(_task_row(task))
+                await session.flush()
+                session.add(
+                    GeneratedAssetRow(
+                        asset_id=asset.asset_id,
+                        workspace_id=asset.workspace_id,
+                        project_id=asset.project_id,
+                        task_id=asset.task_id,
+                        media_type=asset.media_type,
+                        object_key=asset.object_key,
+                        content_sha256=asset.content_sha256,
+                        size_bytes=asset.size_bytes,
+                        artifact_metadata=asset.metadata,
+                        created_at=asset.created_at,
+                    )
+                )
+            return task
+        except IntegrityError:
+            prior = await self.get_by_idempotency_scope(task.idempotency_scope, project_id=task.request.project_id)
+            if prior and prior.request_fingerprint == task.request_fingerprint:
+                return prior
+            raise
 
     async def create_generated_asset(self, asset: GeneratedAsset) -> GeneratedAsset:
         """Persist a verified object reference without accepting cross-media output."""

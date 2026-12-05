@@ -12,8 +12,10 @@ export interface SubmissionRecovery {
   operation?: SubmissionOperation;
   created?: string;
 }
-export function submissionRecoveryKey(workspaceId: string, projectId: string, capability: string, media: string) {
-  return `generation-draft:${JSON.stringify([getSessionEpoch(), workspaceId, projectId, capability, media])}`;
+export function submissionRecoveryKey(workspaceId: string, projectId: string, capability: string, media: string, episodeId?: number) {
+  const scope = [getSessionEpoch(), workspaceId, projectId, capability, media];
+  if (episodeId !== undefined) scope.push(String(episodeId));
+  return `generation-draft:${JSON.stringify(scope)}`;
 }
 
 /** A repeated confirmation after a lost response must recover the same new task. */

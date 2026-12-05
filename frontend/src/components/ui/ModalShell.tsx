@@ -1,4 +1,6 @@
 import {
+  useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -8,6 +10,7 @@ import {
 import { createPortal } from "react-dom";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
+import { frontModal, ModalDepth } from "./modal-context";
 
 // ModalShell — 站内所有居中模态对话框的通用 primitive。
 // 只负责：fixed inset 布局 + portal 出 body + role=dialog + focus trap + escape 关闭 +
@@ -83,6 +86,8 @@ export function ModalShell(props: ModalShellProps) {
   const labelledBy = "labelledBy" in props ? props.labelledBy : undefined;
   const ariaLabel = "ariaLabel" in props ? props.ariaLabel : undefined;
   const dialogRef = useRef<HTMLDivElement>(null);
+  const depth = useContext(ModalDepth) + 1;
+  const isFront = useCallback(() => frontModal(dialogRef.current), []);
 
   // 在 open 从 false → true 的边沿用 useLayoutEffect 抓 document.activeElement。
   // React 的提交后顺序是：layout effects（bottom-up）→ paint → useEffects（bottom-up）。
@@ -96,11 +101,12 @@ export function ModalShell(props: ModalShellProps) {
     returnTargetRef.current = (document.activeElement as HTMLElement | null) ?? null;
   }, [open]);
 
-  useEscapeClose(onClose, open && closeOnEscape);
+  useEscapeClose(onClose, open && closeOnEscape, isFront);
   useFocusTrap(
     dialogRef,
     open,
     returnTargetRef,
+    isFront,
   );
 
   useEffect(() => {
@@ -119,7 +125,7 @@ export function ModalShell(props: ModalShellProps) {
     .join(" ");
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center px-4" style={depth > 1 ? { zIndex: 49 + depth } : undefined}>
       <div
         data-testid="modal-backdrop"
         aria-hidden="true"
@@ -129,6 +135,7 @@ export function ModalShell(props: ModalShellProps) {
       />
       <div
         ref={dialogRef}
+        data-xj-modal-depth={depth}
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}
@@ -138,7 +145,7 @@ export function ModalShell(props: ModalShellProps) {
         style={style}
         tabIndex={-1}
       >
-        {children}
+        <ModalDepth.Provider value={depth}>{children}</ModalDepth.Provider>
       </div>
     </div>,
     document.body,

@@ -19,7 +19,7 @@ import {
   GHOST_BTN_CLS,
   INPUT_CLS,
 } from "@/components/ui/darkroom-tokens";
-import { ModelCombobox } from "@/components/ui/ModelCombobox";
+import { SuggestionCombobox } from "@/components/ui/SuggestionCombobox";
 import { Popover } from "@/components/ui/Popover";
 import { useCredentialForm } from "@/hooks/useCredentialForm";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
@@ -321,8 +321,9 @@ export function AddCredentialModal({
                   type="button"
                   onClick={() => setImportPickerOpen((v) => !v)}
                   disabled={importing}
+                  aria-expanded={importPickerOpen}
                   data-testid="import-from-provider"
-                  className="inline-flex items-center gap-1.5 rounded-[6px] border border-hairline px-2 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-text-2 transition hover:border-accent/40 hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
+                  className="xj-dropdown-trigger inline-flex items-center gap-1.5 border px-2 py-1 font-mono text-[10px] uppercase tracking-[0.14em] transition disabled:opacity-50"
                 >
                   {importing ? (
                     <Loader2 className="h-3 w-3 motion-safe:animate-spin" aria-hidden />
@@ -338,7 +339,8 @@ export function AddCredentialModal({
                   width="w-64"
                   // modal 容器是 z-50；默认 Popover layer 是 z-40 会被 modal 遮挡
                   layer="modal"
-                  className="rounded-[8px] border border-hairline py-1 shadow-lg"
+                  className="xj-dropdown-panel max-h-[min(22rem,55dvh)] overflow-auto p-1"
+                  backgroundColor="var(--xj-dropdown-surface)"
                 >
                   {providers.map((p) => (
                     <button
@@ -346,7 +348,7 @@ export function AddCredentialModal({
                       type="button"
                       onClick={() => void handleImportProvider(p)}
                       data-testid="import-provider-option"
-                      className="block w-full truncate px-3 py-2 text-left text-[12px] text-text-2 hover:bg-bg-grad-a/50"
+                      className="xj-dropdown-option block w-full truncate px-3 py-2 text-left text-xs"
                     >
                       {p.display_name}
                     </button>
@@ -476,7 +478,7 @@ export function AddCredentialModal({
               </button>
             }
           >
-            <ModelCombobox
+            <SuggestionCombobox
               id="cred-model"
               value={form.model}
               onChange={(v) => {
@@ -709,7 +711,7 @@ function RoutingField({
       </label>
       <div className="text-[11px] text-text-4">{desc}</div>
       <div className="mt-1.5">
-        <ModelCombobox
+        <SuggestionCombobox
           id={id}
           value={value}
           onChange={onChange}

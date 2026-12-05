@@ -607,9 +607,14 @@ class SessionManager:
             ) from exc
         assistant_model = resolve_configured_assistant_model(getattr(options, "env", None))
 
+        from server.xingjing_ai.agent import assistant_callbacks
+
+        prepare_ai, complete_ai = assistant_callbacks(project_name, options, managed_ref, ClaudeSDKClient)
         actor = SessionActor(
             client_factory=lambda: ClaudeSDKClient(options=options),
             on_message=self._make_actor_message_callback(managed_ref),
+            before_query=prepare_ai,
+            after_query=complete_ai,
         )
 
         managed = ManagedSession(
@@ -925,9 +930,14 @@ class SessionManager:
                 ) from exc
             assistant_model = resolve_configured_assistant_model(getattr(options, "env", None))
 
+            from server.xingjing_ai.agent import assistant_callbacks
+
+            prepare_ai, complete_ai = assistant_callbacks(meta.project_name, options, managed_ref, ClaudeSDKClient)
             actor = SessionActor(
                 client_factory=lambda: ClaudeSDKClient(options=options),
                 on_message=self._make_actor_message_callback(managed_ref),
+                before_query=prepare_ai,
+                after_query=complete_ai,
             )
 
             resumed_status: SessionStatus = (

@@ -1,3 +1,4 @@
+import { clearAiOverrides, aiSubmissionKind } from "@/xingjing_ai/overrides";
 import i18n from "@/i18n";
 
 const TOKEN_KEY = "arcreel_auth_token";
@@ -68,6 +69,7 @@ export function getToken(): string | null { return credentials().accessToken; }
 export function getRefreshToken(): string | null { return credentials().refreshToken; }
 /** A deliberate login creates a new identity boundary; token renewal does not. */
 export function startAuthSession(token: string, refreshToken?: string, expiresAt?: string): string {
+  clearAiOverrides();
   const epoch = crypto.randomUUID(); memoryEpoch = epoch; trustedIdentity = undefined; renewedCredential = undefined; knownTokens.clear();
   storageSet(SESSION_EPOCH_KEY, epoch);
   writeCredentials({ epoch, accessToken: token, refreshToken: refreshToken ?? null, expiresAt });
@@ -77,6 +79,7 @@ export function setToken(token: string, expiresAt?: string): void { startAuthSes
 export function setRefreshToken(token: string): void { writeCredentials({ ...credentials(), refreshToken: token }); }
 export function clearToken(expectedEpoch = getSessionEpoch()): boolean {
   if (getSessionEpoch() !== expectedEpoch) return false;
+  clearAiOverrides();
   const epoch = crypto.randomUUID(); memoryEpoch = epoch; trustedIdentity = undefined; renewedCredential = undefined; knownTokens.clear();
   storageSet(SESSION_EPOCH_KEY, epoch);
   writeCredentials({ epoch, accessToken: null, refreshToken: null });
@@ -201,6 +204,13 @@ export function createAuthenticatedFetcher(options: { workspaceId?: string; acto
     const managed = Boolean(currentToken) && (!suppliedToken || suppliedToken === initialToken || suppliedToken === currentToken || Boolean(knownTokens.get(epoch)?.has(suppliedToken)));
     const method = (init.method ?? requestInput?.method ?? "GET").toUpperCase();
     const expectedWorkspace = options.workspaceId ?? suppliedHeaders.get("X-Workspace-Id") ?? undefined;
+    const aiProject = url.pathname.match(/\/projects\/([^/]+)/)?.[1] ?? url.searchParams.get("projectId");
+    const aiKind = method === "POST" ? aiSubmissionKind(url.pathname, init.body) : undefined;
+    let submittedAiOptions: Record<string, unknown> | undefined;
+    if (aiKind && typeof init.body === "string") {
+      try { submittedAiOptions = (JSON.parse(init.body) as { aiOptions?: Record<string, unknown> }).aiOptions; } catch { /* The receiving API validates malformed request bodies. */ }
+    }
+    if (aiKind && submittedAiOptions) suppliedHeaders.set("X-AI-Options", JSON.stringify({ [aiKind]: submittedAiOptions }));
     const expectedActorId = options.actorId ?? suppliedHeaders.get("X-Expected-Actor-Id") ?? expectedActor;
     const checkIdentity = (identity: TrustedIdentity) => {
       if (expectedActorId && identity.actorId !== expectedActorId) { clearToken(epoch); throw new AuthSessionError("AUTH_SESSION_CHANGED", 409); }
@@ -218,7 +228,11 @@ export function createAuthenticatedFetcher(options: { workspaceId?: string; acto
       const original = init.headers;
       const outgoing = original && !Array.isArray(original) && !(original instanceof Headers)
         ? Object.fromEntries([...headers.entries()].map(([name, value]) => [Object.keys(original).find((key) => key.toLowerCase() === name) ?? name, value])) : headers;
-      const response = await fetcher(input, { ...init, headers: outgoing }); assertEpoch(epoch, signal); return response;
+      const response = await fetcher(input, { ...init, headers: outgoing }); assertEpoch(epoch, signal);
+      if (response.ok && aiKind && expectedWorkspace && aiProject) {
+        window.dispatchEvent(new CustomEvent("ai-execution-complete", { detail: { workspaceId: expectedWorkspace, projectId: aiProject, taskKind: aiKind } }));
+      }
+      return response;
     };
     let response = await request(currentToken);
     if (response.status === 401 && managed) {

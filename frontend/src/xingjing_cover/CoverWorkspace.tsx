@@ -1,3 +1,7 @@
+import { AiActionSettings, useActionAiOptions } from "@/xingjing_ai/AiActionSettings";
+import { useAiSettings } from "@/xingjing_ai/use-ai-settings";
+import { useAiTranslation } from "@/xingjing_ai/i18n";
+import { generationQuote } from "@/xingjing_generation_center/services";
 import { Pagination } from "@/components/ui/Pagination";
 import { getTokenForSession } from "@/utils/auth";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -14,10 +18,11 @@ import "./cover.css";
 
 function CoverError({ error, retry, retryLabel, billingHref, canManageBilling }: { error: unknown; retry?: () => void; retryLabel?: string; billingHref?: string; canManageBilling?: boolean }) {
   const { t } = useCoverTranslation();
+  const { t: ai } = useAiTranslation();
   const problem = error instanceof CoverApiError ? error : undefined;
   const insufficient = problem?.code === "GENERATION_INSUFFICIENT_CREDITS";
   const key = insufficient ? (canManageBilling ? "insufficient" : "askOwner") : problem?.status === 403 ? "forbidden" : problem?.status === 409 ? "conflict" : problem?.status === 404 ? "missing" : problem?.status === 503 ? "unavailable" : "failed";
-  return <div role="alert" className="rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-4 text-sm leading-6 text-amber-100"><p>{t(key)}</p>{insufficient && billingHref && <a className="mt-2 inline-block underline" href={billingHref}>{t(canManageBilling ? "topUpLink" : "balanceLink")}</a>}{retry ? <button className={coverButton + " mt-3"} onClick={retry}>{retryLabel ?? t("retry")}</button> : null}</div>;
+  return <div role="alert" className="rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-4 text-sm leading-6 text-amber-100"><p>{problem?.code === "GENERATION_QUOTE_CHANGED" ? ai("quoteChanged") : t(key)}</p>{insufficient && billingHref && <a className="mt-2 inline-block underline" href={billingHref}>{t(canManageBilling ? "topUpLink" : "balanceLink")}</a>}{retry ? <button className={coverButton + " mt-3"} onClick={retry}>{retryLabel ?? t("retry")}</button> : null}</div>;
 }
 
 export function CoverWorkspace({ workspaceId, projectId, mode }: { workspaceId: string; projectId: string; mode: "generate" | "ab" }) {
@@ -30,7 +35,7 @@ export function CoverWorkspace({ workspaceId, projectId, mode }: { workspaceId: 
   const params = new URLSearchParams(search);
   const filterKey = new URLSearchParams({ q: params.get("q") ?? "", target: params.get("target") ?? "", finalVersionId: params.get("projectVersion") ?? "", episodeId: params.get("episodeId") ?? "", offset: params.get("offset") ?? "0", limit: "20" }).toString();
   const [reload, setReload] = useState(0);
-  const [catalogState, setCatalog] = useState<{ api: typeof api; value?: CoverCatalog; error?: unknown; revision: number }>();
+  const [catalogState, setCatalog] = useState<{ api: typeof api; value?: CoverCatalog; model?: string; error?: unknown; revision: number }>();
   const [pageState, setPage] = useState<{ key: string; value?: CoverPage; error?: unknown; revision: number }>();
   const [detailState, setDetail] = useState<{ id: string; value?: CoverDetail; error?: unknown; revision: number }>();
   const [editor, setEditor] = useState<"create" | "edit" | "variant" | "evaluate">();
@@ -44,11 +49,6 @@ export function CoverWorkspace({ workspaceId, projectId, mode }: { workspaceId: 
   useProjectNavigationBlocker(busy);
   useEffect(() => {
     const controller = new AbortController();
-    void api.catalog(controller.signal).then((value) => { if (!controller.signal.aborted) setCatalog({ api, value, revision: reload }); }).catch((error: unknown) => { if (!controller.signal.aborted) setCatalog((previous) => ({ api, value: previous?.api === api ? previous.value : undefined, error, revision: reload })); });
-    return () => controller.abort();
-  }, [api, reload]);
-  useEffect(() => {
-    const controller = new AbortController();
     const query = new URLSearchParams(filterKey);
     void api.list({ q: query.get("q") ?? "", target: query.get("target") ?? "", finalVersionId: query.get("finalVersionId") ?? "", episodeId: query.get("episodeId") ?? "", offset: Number(query.get("offset") ?? 0), limit: 20 }, controller.signal).then((value) => { if (!controller.signal.aborted) setPage({ key: filterKey, value, revision: reload }); }).catch((error: unknown) => { if (!controller.signal.aborted) setPage((previous) => ({ key: filterKey, value: previous?.key === filterKey ? previous.value : undefined, error, revision: reload })); });
     return () => controller.abort();
@@ -56,6 +56,21 @@ export function CoverWorkspace({ workspaceId, projectId, mode }: { workspaceId: 
   const catalog = catalogState?.api === api ? catalogState.value : undefined;
   const page = pageState?.key === filterKey ? pageState.value : undefined;
   const selectedId = params.get("coverPlanId") ?? page?.items[0]?.id;
+  const generation = useActionAiOptions(workspaceId, projectId, "image", selectedId ? JSON.stringify([selectedId, "coverCandidate"]) : "");
+  const { data: policy } = useAiSettings(workspaceId, projectId);
+  const quoteModel = generation.value.model || (policy?.enabled ? policy.tasks.image?.config.model : undefined);
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.catalog(controller.signal, quoteModel).then(value => {
+      if (!controller.signal.aborted) setCatalog({ api, value, model: quoteModel, revision: reload });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setCatalog(previous => ({
+        api, model: quoteModel, value: previous?.api === api ? previous.value : undefined, error, revision: reload,
+      }));
+    });
+    return () => controller.abort();
+  }, [api, quoteModel, reload]);
+
   useEffect(() => {
     if (!selectedId) return;
     const controller = new AbortController();
@@ -114,6 +129,14 @@ export function CoverWorkspace({ workspaceId, projectId, mode }: { workspaceId: 
     } catch (error) { setWriteError(error); return false; }
     finally { locked.current = false; setBusy(false); }
   }
+  async function generateCandidate() {
+    if (!plan || !expectedQuote) return;
+    const options = generation.value;
+    const accepted = await action("generate", { capability: "image_generation", parameters: { aspect_ratio: plan.aspectRatio },
+      expectedQuote,
+      ...(Object.keys(options).length ? { aiOptions: options } : {}) });
+    if (accepted) generation.consume(options);
+  }
   function editVariant(variant?: CoverVariant, assetId?: string) { setInitialAssetId(assetId); setEditingVariant(variant); setEditor("variant"); setWriteError(undefined); }
   function searchPlans(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const value = new FormData(event.currentTarget).get("q"); query({ q: typeof value === "string" ? value.trim() : "", offset: "0", coverPlanId: "" }); }
   if (catalogState?.api === api && catalogState.error && !catalog) return <main className="xj-cover-page"><h1 className="mb-5 text-2xl font-semibold">{t(mode === "ab" ? "titleAb" : "titleGenerate")}</h1><CoverError error={catalogState.error} retry={refresh} /></main>;
@@ -121,7 +144,8 @@ export function CoverWorkspace({ workspaceId, projectId, mode }: { workspaceId: 
   const availableCandidates = detail?.candidates.filter((candidate) => candidate.available) ?? [];
   const selectedVariant = detail?.variants.find((variant) => variant.id === plan?.selectedVariantId);
   const running = detail?.generationTasks.filter((task) => ["queued", "running", "retrying", "cancelling"].includes(task.status)).length ?? 0;
-  const quotation = catalog.generationAvailability;
+  const quotation = catalogState?.model === quoteModel && !catalogState?.error ? catalog.generationAvailability : null;
+  const expectedQuote = generationQuote(quotation ?? undefined);
   const estimate = quotation?.currency && quotation.estimatedMinor != null && Number.isSafeInteger(quotation.estimatedMinor) ? new Intl.NumberFormat(i18n.resolvedLanguage, { style: "currency", currency: quotation.currency }).format(quotation.estimatedMinor / 100) : "—";
   return <main className="xj-cover-page">
     <header className="xj-cover-hero"><div className="xj-cover-toolbar"><div><span className="text-xs text-violet-300">{t("projectMaterials")}</span><h1 className="mt-3 text-3xl font-semibold">{t(mode === "ab" ? "titleAb" : "titleGenerate")}</h1><p className="mt-3 text-sm leading-6 text-slate-400">{t(mode === "ab" ? "subtitleAb" : "subtitleGenerate")}</p></div><button className={coverButton} disabled={waiting} onClick={refresh}><RefreshCw size={15} />{t("refresh")}</button></div>
@@ -139,7 +163,10 @@ export function CoverWorkspace({ workspaceId, projectId, mode }: { workspaceId: 
       {editor === "create" || editor === "edit" ? <PlanForm key={editor === "edit" ? plan?.id : "new"} catalog={catalog} initialFinalVersionId={params.get("projectVersion") ?? undefined} initialTarget={params.get("target") ?? undefined} plan={editor === "edit" ? plan : undefined} busy={busy || conflict || refreshingDetail} onSave={savePlan} onCancel={() => setEditor(undefined)} /> : null}
       {detailState && detailState.id === selectedId && detailState.error ? <CoverError error={detailState.error} retry={editor ? undefined : refresh} /> : selectedId && !detail ? <p role="status" className="p-6 text-sm text-slate-400">{t("loading")}</p> : null}
       {detail && plan ? <>
-        {mode === "generate" ? <section className={coverPanel}><div className="xj-cover-toolbar"><div><h2 className="text-lg font-semibold">{t("candidates")}</h2><p className="mt-2 text-xs leading-6 text-slate-500">{t("candidateHint")}</p></div><button className={coverButton + " xj-cover-button--primary"} disabled={waiting || conflict || !can?.canGenerate || !quotation?.available || !plan.prompt.trim()} onClick={() => void action("generate", { capability: "image_generation", parameters: { aspect_ratio: plan.aspectRatio } })}><Sparkles size={15} />{t("generate")}</button></div>
+        {mode === "generate" ? <section className={coverPanel}><div className="xj-cover-toolbar"><div><h2 className="text-lg font-semibold">{t("candidates")}</h2><p className="mt-2 text-xs leading-6 text-slate-500">{t("candidateHint")}</p></div><div className="flex flex-wrap items-center gap-2"><AiActionSettings workspaceId={workspaceId} projectId={projectId} kind="image" scopeKey={generation.key}
+            label={plan.name + " · " + t("generate")} value={generation.value} onChange={generation.setValue} disabled={busy || !can?.canGenerate} />
+            <button className={coverButton + " xj-cover-button--primary"} disabled={waiting || conflict || !can?.canGenerate || !expectedQuote || !plan.prompt.trim()}
+              onClick={() => void generateCandidate()}><Sparkles size={15} />{t("generate")}</button></div></div>
           {!quotation?.available ? <p className="mt-4 text-xs leading-6 text-amber-200">{t("modelUnavailable")}</p> : null}
           <form className="mt-4 flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); const assetId = new FormData(event.currentTarget).get("assetId"); if (typeof assetId === "string" && assetId.trim()) void action("attachCandidate", { assetId: assetId.trim() }); }}><input name="assetId" required maxLength={128} placeholder={t("assetId")} aria-label={t("assetId")} disabled={waiting || conflict || !can?.canManage} className={coverField + " min-w-0 flex-1"} /><button className={coverButton} disabled={waiting || conflict || !can?.canManage}><ImagePlus size={15} />{t("attach")}</button></form>
           <div className="mt-5 grid gap-4 sm:grid-cols-2">{detail.candidates.map((candidate) => <article key={candidate.assetId} className="overflow-hidden rounded-xl border border-white/10"><CoverPreview api={api} plan={plan} candidate={candidate} overlay /><div className="p-3"><p className="truncate font-mono text-[10px] text-slate-500" title={candidate.assetId}>{candidate.assetId}</p><div className="mt-3 flex justify-between gap-2"><span className="text-xs text-slate-400">{t(candidate.available ? "usable" : "mediaUnavailable")}</span><button className="text-xs text-violet-200 disabled:opacity-40" disabled={waiting || !can?.canManage || !candidate.available} onClick={() => editVariant(undefined, candidate.assetId)}>{t("addVariant")}<ChevronRight size={13} className="ml-1 inline" /></button></div></div></article>)}</div>{!detail.candidates.length ? <p className="py-8 text-sm text-slate-400">{t("emptyCandidates")}</p> : null}

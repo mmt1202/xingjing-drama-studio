@@ -28,6 +28,8 @@ from server.agent_runtime.service import (
 from server.agent_runtime.session_branch import SessionBranchError
 from server.agent_runtime.session_manager import AgentStartupError, SessionBusyError, SessionCapacityError
 from server.auth import CurrentUserFlexible
+from server.xingjing_ai.router import bind_assistant_ai
+from server.xingjing_ai.service import AiConfigurationError
 
 router = APIRouter()
 
@@ -91,6 +93,7 @@ class SendRequest(BaseModel):
     content: str = ""
     images: list[ImageAttachment] = Field(default_factory=list, max_length=5)
     session_id: str | None = None
+    aiOptions: dict[str, str] | None = None
     # 请求侧幂等键：同键重试返回既有权威条目，不产生重复。
     client_key: str | None = Field(default=None, max_length=128)
 
@@ -114,6 +117,7 @@ async def send_message(
     request: Request,
     _t: Translator,
 ):
+    await bind_assistant_ai(request, project_name, req.aiOptions)
     try:
         service = get_assistant_service()
         result = await service.send_or_create(
@@ -134,6 +138,8 @@ async def send_message(
     except SessionBusyError as exc:
         logger.warning("会话发送请求冲突: %s", exc)
         raise ConflictError("session_busy") from exc
+    except AiConfigurationError:
+        raise
     except ValueError as exc:
         # 空消息内容 / 非法项目名等坏请求，str(exc) 只进日志
         logger.warning("会话发送请求非法: %s", exc)
@@ -166,6 +172,7 @@ async def rewrite_message(
     ``session_id`` 是被改写的原会话；响应里的 ``session_id`` 是承接改写的新会话，
     前端据此整体切换过去。运行中的会话由端点自动中断，调用方不必先停止。
     """
+    await bind_assistant_ai(request, project_name)
     try:
         service = get_assistant_service()
         return await service.rewrite_message(
@@ -199,6 +206,8 @@ async def rewrite_message(
     except SessionBusyError as exc:
         logger.warning("会话改写请求冲突: %s", exc)
         raise ConflictError("session_busy") from exc
+    except AiConfigurationError:
+        raise
     except ValueError as exc:
         logger.warning("会话改写请求非法: %s", exc)
         raise BadRequestError("request_invalid") from exc

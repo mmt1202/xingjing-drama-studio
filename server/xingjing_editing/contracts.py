@@ -66,6 +66,9 @@ class SourceMediaVersion(BaseModel):
 
     asset_id: Identifier
     title: str | None = None
+    episode_number: int | None = None
+    episode_start_ms: Annotated[int, Field(ge=0)] = 0
+    shot_id: Identifier | None = None
     version_id: Identifier
     tenant_id: Identifier
     workspace_id: Identifier
@@ -188,7 +191,9 @@ class ClipReference(BaseModel):
     source_asset_id: Identifier
     source_version_id: Identifier
     source_sha256: Sha256
-    source_object_key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1_024)] | None = None
+    source_object_key: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1_024)] | None
+    ) = None
     source_in_ms: Annotated[int, Field(ge=0)]
     source_out_ms: Annotated[int, Field(gt=0)]
     timeline_start_ms: Annotated[int, Field(ge=0)]

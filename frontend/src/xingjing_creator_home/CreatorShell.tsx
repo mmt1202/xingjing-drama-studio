@@ -17,9 +17,10 @@ const navigation = [
 ];
 
 /** Presentation only: the route controller owns scope, permissions and navigation guards. */
-export function CreatorShell({ active, title, workspaceLabel, permissions = [], notifications, onNavigate, onWorkspace, children }: {
+export function CreatorShell({ active, title, workspaceLabel, permissions = [], notifications, studioContext, onNavigate, onWorkspace, children }: {
   active: string; title?: string; workspaceLabel?: string; permissions?: string[];
   notifications?: ReactNode;
+  studioContext?: ReactNode;
   onNavigate: (path: string) => void; onWorkspace: () => void; children: ReactNode;
 }) {
   const { t } = useHomeTranslation();
@@ -32,7 +33,7 @@ export function CreatorShell({ active, title, workspaceLabel, permissions = [], 
   }, [active, title, t]);
   const can = (permission: string) => permissions.includes(permission);
   const navigate = (path: string) => { onNavigate(path); setMenuOpen(false); };
-  return <div className="xj-creator-shell">
+  return <div className="xj-creator-shell" data-creation-studio={studioContext !== undefined || undefined}>
     <aside id="creator-navigation" className={`xj-creator-sidebar ${menuOpen ? "is-open" : ""}`}>
       <button className="xj-creator-brand" title={t("brand")} aria-label={t("brand")} onClick={() => navigate("home")}>
         <img className="xj-creator-brand-mark" src="/xingjing-mark.svg" alt="" aria-hidden="true" width="40" height="40" />
@@ -50,14 +51,16 @@ export function CreatorShell({ active, title, workspaceLabel, permissions = [], 
       </button>
     </aside>
     <div className="xj-creator-body">
-      <header className="xj-creator-topbar">
+      <div className="xj-creator-topbar" role="banner">
         <button className="xj-shell-button xj-creator-menu" aria-label={t(menuOpen ? "closeNavigation" : "openNavigation")} aria-expanded={menuOpen} aria-controls="creator-navigation" onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? <X size={18} /> : <Menu size={18} />}</button>
+        {studioContext !== undefined ? <>{studioContext}<div className="xj-creator-top-actions">{notifications}</div></> : <>
         <div className="xj-creator-heading"><span className="xj-creator-context">{title ?? t(active)}</span><span className="xj-creator-heading-detail" title={workspaceLabel}>{workspaceLabel ?? t("subtitle")}</span></div>
         <form className="xj-creator-search" role="search" onSubmit={(event) => { event.preventDefault(); navigate(`home?q=${encodeURIComponent(query.trim())}&days=0&offset=0`); }}>
           <Search size={16} aria-hidden="true" /><input aria-label={t("search")} placeholder={t("search")} value={query} maxLength={255} onChange={(event) => setQuery(event.target.value)} disabled={!can("project.view")} /><button type="submit" className="sr-only" disabled={!can("project.view")}>{t("searchAction")}</button>
         </form>
         <div className="xj-creator-top-actions">{notifications}<button className="xj-shell-button xj-creator-task-action" disabled={!can("generation.view")} onClick={() => navigate("tasks")}>{t("tasks")}</button><button className="xj-shell-button xj-shell-button--primary" disabled={!can("project.manage")} onClick={() => navigate("projects/_new/guided-create")}><Plus size={15} aria-hidden="true" />{t("create")}</button></div>
-      </header>
+        </>}
+      </div>
       <div className="xj-creator-content">{children}</div>
     </div>
   </div>;

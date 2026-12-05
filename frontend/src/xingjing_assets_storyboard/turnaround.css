@@ -4,12 +4,18 @@
   --turn-muted: #abb0c1;
   --turn-accent: #d3bdff;
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(330px, 1fr);
+  grid-template-columns: minmax(0, 1.12fr) minmax(300px, .88fr);
+  grid-template-areas: "modes modes" "controls canvas" "gallery gallery";
   align-items: start;
   gap: clamp(14px, 2vw, 26px);
   color: #f2f1f7;
 }
 .xj-turn-board-column, .xj-turn-controls { display: grid; gap: 16px; min-width: 0; }
+.xj-turn-modebar { grid-area: modes; }
+.xj-turn-controls { grid-area: controls; }
+.xj-turn-board-column { grid-area: canvas; }
+.xj-turn-library { grid-area: gallery; }
+.xj-turn-studio.xj-turn-readonly { grid-template-columns: minmax(0, 1fr); grid-template-areas: "modes" "canvas" "gallery"; }
 .xj-turn-panel { overflow: hidden; border: 1px solid var(--turn-line); border-radius: 17px; background: var(--turn-surface); }
 .xj-turn-panel > header { min-height: 55px; padding: 12px 19px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid var(--turn-line); }
 .xj-turn-panel h2 { display: inline-flex; align-items: center; gap: 9px; font-weight: 650; font-size: 16px; letter-spacing: .015em; }
@@ -20,6 +26,9 @@
 .xj-turn-switch button[aria-pressed="true"] { color: #f6f1ff; background: #373047; }
 .xj-turn-canvas { position: relative; display: grid; place-items: center; min-height: 210px; background-color: #11151f; }
 .xj-turn-guide { width: 100%; }
+.xj-turn-unselected-canvas { display: grid; gap: 8px; justify-items: center; padding: 22px; text-align: center; }
+.xj-turn-unselected-canvas svg { color: var(--turn-accent); }
+.xj-turn-unselected-canvas p { color: var(--turn-muted); font-size: 13px; }
 .xj-turn-guide img, .xj-turn-artwork { display: block; width: 100%; max-height: clamp(255px, 46vh, 570px); object-fit: contain; }
 .xj-turn-guide img { margin: auto; }
 .xj-turn-guide > div { display: grid; grid-template-columns: repeat(3, 1fr); max-width: min(100%, 69vh); margin: 0 auto; padding: 3px 6% 12px; text-align: center; color: #c0bece; font-size: 12px; letter-spacing: .06em; }
@@ -29,8 +38,8 @@
 .xj-turn-board figcaption strong { font-size: 14px; }
 .xj-turn-board figcaption span { font-size: 12px; line-height: 1.6; color: var(--turn-muted); }
 .xj-turn-body, .xj-turn-review { display: grid; gap: 14px; padding: 17px 19px 19px; }
-.xj-turn-body label, .xj-turn-body legend { display: block; font-size: 13px; font-weight: 550; color: #e6e4ee; }
-.xj-turn-body textarea { display: block; margin-top: 6px; width: 100%; min-height: 44px; resize: vertical; background: #0f1119; border: 1px solid #3c4050; color: #eeeef4; border-radius: 9px; padding: 9px 11px; font-size: 14px; line-height: 1.6; font-weight: 400; }
+.xj-turn-body > label, .xj-turn-body > fieldset > legend { display: block; font-size: 13px; font-weight: 550; color: #e6e4ee; }
+.xj-turn-body > label > textarea { display: block; margin-top: 6px; width: 100%; min-height: 44px; resize: vertical; background: #0f1119; border: 1px solid #3c4050; color: #eeeef4; border-radius: 9px; padding: 9px 11px; font-size: 14px; line-height: 1.6; font-weight: 400; }
 .xj-turn-body textarea::placeholder { color: #848b9f; }
 .xj-turn-body fieldset { min-width: 0; border: 0; padding: 0; }
 .xj-turn-body legend { padding: 0 0 8px; }
@@ -56,12 +65,25 @@
 .xj-turn-studio button:disabled { opacity: .52; cursor: default; }
 .xj-turn-studio :is(button, a, textarea, summary):focus-visible { outline: 2px solid #ceb0ff; outline-offset: 2px; }
 .xj-turn-body .xj-turn-notice, .xj-turn-review p { color: #ecd2ad; }
+.xj-turn-dependency { display: grid; gap: 6px; padding: 10px 12px; border-left: 2px solid #ba96d4; background: #211d2a; }
+.xj-turn-next { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 18px 16px; }
+.xj-turn-input { display: flex; gap: 12px; align-items: center; margin: 0; padding: 10px; min-width: 0; border: 1px solid var(--turn-line); border-radius: 10px; background: #10131b; }
+.xj-turn-input-image { flex: 0 0 76px; min-height: 72px; display: grid; place-items: center; }
+.xj-turn-input-thumb { display: block; width: 76px; height: 76px; object-fit: contain; }
+.xj-turn-input figcaption { display: grid; gap: 4px; min-width: 0; font-size: 13px; }
+.xj-turn-input figcaption span, .xj-turn-input figcaption details { color: var(--turn-muted); font-size: 12px; }
+.xj-turn-input figcaption p, .xj-turn-sources p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.xj-turn-sources { min-width: 0; font-size: 13px; color: var(--turn-muted); }
+.xj-turn-sources summary, .xj-turn-input summary { width: fit-content; cursor: pointer; color: var(--turn-accent); }
+.xj-turn-sources > div { margin-top: 10px; }
+.xj-turn-input-items { display: grid; gap: 3px; margin: 5px 0 12px; }
+.xj-turn-input-items strong { color: #e6e4ee; }
 .xj-turn-task { display: flex; align-items: flex-start; gap: 10px; padding: 14px 17px; background: #17151e; border: 1px solid #383143; border-radius: 12px; }
 .xj-turn-task > svg { flex: none; margin-top: 3px; color: var(--turn-accent); }
 .xj-turn-task strong { font-size: 13px; }
 .xj-turn-task a { flex: none; margin-left: auto; }
 @container (max-width: 810px) {
-  .xj-turn-studio { grid-template-columns: 1fr; }
+  .xj-turn-studio { grid-template-columns: minmax(0, 1fr); grid-template-areas: "modes" "canvas" "controls" "gallery"; }
 }
 .xj-turn-wrap { container-type: inline-size; }
 .xj-turn-assist { padding: 12px; border: 1px solid #4b405c; border-radius: 10px; background: #1c1927; }
@@ -84,10 +106,15 @@
 .xj-turn-tile-info time, .xj-turn-tile-info details { color: var(--turn-muted); font-size: 12px; }
 .xj-turn-tile-info .xj-turn-link, .xj-turn-used { margin-top: 4px; font-size: 12px; }
 .xj-turn-used { display: inline-flex; align-items: center; gap: 4px; color: #b7d9bf; }
+.xj-turn-unselected, .xj-turn-empty-art { color: var(--turn-muted); }
+.xj-turn-unselected { margin-top: 4px; font-size: 12px; }
+.xj-turn-current-art { grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr)); }
+.xj-turn-current-art .xj-turn-tile-image { aspect-ratio: 16/9; }
+.xj-turn-library-filter { padding: 0 16px 14px; }
 .xj-turn-tile-info summary { cursor: pointer; }
 .xj-turn-tile-info details p { margin-top: 4px; white-space: pre-line; }
 @media (max-width: 980px) {
-  .xj-turn-studio { grid-template-columns: 1fr; }
+  .xj-turn-studio { grid-template-columns: minmax(0, 1fr); grid-template-areas: "modes" "canvas" "controls" "gallery"; }
 }
 @media (max-width: 560px) {
   .xj-turn-panel > header, .xj-turn-body, .xj-turn-review { padding-inline: 13px; }

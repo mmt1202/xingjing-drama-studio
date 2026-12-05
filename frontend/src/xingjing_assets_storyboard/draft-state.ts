@@ -3,7 +3,7 @@ import { getSessionEpoch } from "@/utils/auth";
 export interface ProductionDraftScope { actorId: string; workspaceId: string; projectId: string | null }
 export interface DraftSlot { key: string; epoch: string }
 export interface SavedProductionDraft<T> { version: 1; sourceVersion: string; value: T }
-export function productionDraftSlot(scope: ProductionDraftScope, kind: "asset" | "smart", objectId: string): DraftSlot {
+export function productionDraftSlot(scope: ProductionDraftScope, kind: "asset" | "smart" | "profile-reply", objectId: string): DraftSlot {
   const epoch = getSessionEpoch();
   return { epoch, key: "xingjing:production-draft:" + JSON.stringify([epoch, scope.actorId, scope.workspaceId, scope.projectId, kind, objectId]) };
 }

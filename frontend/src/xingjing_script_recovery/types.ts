@@ -3,7 +3,7 @@ import type { ScriptVersion } from "@/xingjing_creator_projects/types";
 export type Part = "scene" | "paragraph" | "heading";
 export type Action = "replace" | "insert" | "remove";
 export interface Change { action: Action; part: Part; sourceId: string | null; targetId: string }
-export interface Selection { revision: number; baseVersion: number; sourceVersion: number; changes: Change[]; reason: string }
+export interface Selection { revision: number; baseVersion: number; sourceVersion: number; changes: Change[]; reason: string; episode?: number; exactPassage?: { originalText: string; replacementText: string; paragraphId?: string } }
 export interface Confirmation { selection: Selection; previewDigest: string }
 export interface Overview {
   scriptId: string; revision: number; baseVersion: number; mode: "fork" | "append"; episode: number | null; canConfirm: boolean;

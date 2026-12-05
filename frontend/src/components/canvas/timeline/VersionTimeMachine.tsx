@@ -232,8 +232,7 @@ export function VersionTimeMachine({
           aria-label={t("version_mgmt")}
           aria-haspopup="dialog"
           aria-expanded={open}
-          className="focus-ring inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[oklch(1_0_0_/_0.05)]"
-          style={{ color: "var(--color-text-3)" }}
+          className="xj-dropdown-trigger inline-flex h-7 w-7 items-center justify-center border transition-colors"
         >
           <History className="h-3.5 w-3.5" />
         </button>
@@ -244,7 +243,7 @@ export function VersionTimeMachine({
           onClick={() => setOpen((prev) => !prev)}
           aria-haspopup="dialog"
           aria-expanded={open}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-gray-400 transition-colors hover:bg-gray-800 hover:text-gray-200"
+          className="xj-dropdown-trigger inline-flex items-center gap-1 border px-2 py-1 text-[11px] font-medium transition-colors"
         >
           <History className="h-3 w-3" />
           <span>{t("version_mgmt")}</span>
@@ -263,7 +262,7 @@ export function VersionTimeMachine({
               left: panelPos.left,
               transform: "translateX(-100%)",
             }}
-            className="z-[9999] w-64 rounded-xl border border-gray-700 bg-gray-900/95 p-3 shadow-2xl shadow-black/40 backdrop-blur"
+            className="xj-dropdown-panel z-[9999] w-64 p-3"
           >
             {loading ? (
               <span className="text-xs text-gray-500">{t("common:loading")}</span>
@@ -297,18 +296,15 @@ export function VersionTimeMachine({
                       <button
                         key={v.version}
                         type="button"
+                        aria-pressed={isSelected}
                         onClick={() =>
                           setSelectedVersion((prev) =>
                             prev === v.version ? null : v.version,
                           )
                         }
                         className={
-                          "rounded-full px-2.5 py-1 text-[10px] font-medium transition-colors " +
-                          (isSelected
-                            ? "bg-indigo-600 text-white ring-1 ring-indigo-400"
-                            : isCurrent
-                              ? "bg-indigo-500/15 text-indigo-300 ring-1 ring-indigo-500/30"
-                              : "bg-gray-800 text-gray-400 hover:bg-gray-700 hover:text-white")
+                          "xj-dropdown-option border px-2.5 py-1 text-[10px] font-medium transition-colors " +
+                          (isCurrent ? "border-violet-300/45" : "border-hairline-soft")
                         }
                       >
                         v{v.version}

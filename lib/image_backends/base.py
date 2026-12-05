@@ -86,6 +86,7 @@ class ImageGenerationRequest:
     image_size: str | None = None
     project_name: str | None = None
     seed: int | None = None
+    edit_mask: Path | None = None
 
 
 @dataclass

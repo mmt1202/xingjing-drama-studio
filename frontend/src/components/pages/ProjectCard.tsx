@@ -415,7 +415,7 @@ export function ProjectCard(props: ProjectCardProps) {
               setMenuOpen((v) => !v);
             }}
             className={
-              "grid h-8 w-8 place-items-center rounded-md border border-hairline-soft bg-bg/70 text-text-3 backdrop-blur transition-[opacity,color,background] hover:bg-bg hover:text-text-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent " +
+              "xj-dropdown-trigger grid h-8 w-8 place-items-center border transition-[opacity,color,background] " +
               (menuOpen
                 ? "opacity-100"
                 : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100")
@@ -426,7 +426,7 @@ export function ProjectCard(props: ProjectCardProps) {
           {menuOpen ? (
             <div
               ref={menuRef}
-              className="absolute right-0 bottom-[calc(100%+6px)] min-w-[148px] overflow-hidden rounded-md border border-hairline bg-bg-grad-a/95 shadow-[0_18px_40px_-22px_oklch(0_0_0_/_0.7)] backdrop-blur"
+              className="xj-dropdown-panel absolute right-0 bottom-[calc(100%+6px)] min-w-[148px] p-1"
             >
               <button
                 type="button"
@@ -437,7 +437,7 @@ export function ProjectCard(props: ProjectCardProps) {
                   props.onDelete();
                 }}
                 aria-label={`${t("delete_project")} — ${projectDisplayName}`}
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] text-danger-2 transition-colors hover:bg-danger-soft focus-visible:bg-danger-soft focus-visible:outline-none"
+                className="xj-dropdown-option flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] text-danger-2 transition-colors"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 {t("delete_project")}

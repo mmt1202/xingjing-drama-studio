@@ -213,8 +213,12 @@ async def production_facts(
             approvals.setdefault(delivery.final_video_version_id, delivery.status)
     items = []
     can_check_bindings = {"script.view", "asset.view", "final.view"}.issubset(context.permissions)
+    ready_snapshots = {
+        (item["id"], item["scriptVersionId"]) for item in catalog["snapshots"] if item["valid"] and item["assets"]
+    }
     for episode, produced in zip(snapshot["items"], production["items"], strict=True):
         binding = episode["production"]
+        working = episode.get("workingScript") or {}
         final = next(
             (
                 f
@@ -228,21 +232,37 @@ async def production_facts(
             {
                 "episode": episode["episode"],
                 "title": episode["title"],
-                "scriptId": (episode.get("workingScript") or {}).get("scriptId")
-                or (
-                    str(binding.get("scriptVersionId", "")).rsplit("@", 1)[0]
-                    if "script.view" in context.permissions
-                    else None
-                ),
+                "scriptId": (
+                    working.get("scriptId") or str(binding.get("scriptVersionId") or "").rsplit("@", 1)[0] or None
+                )
+                if "script.view" in context.permissions
+                else None,
+                "sourceChanged": working.get("rangeMatches") is False or "source_changed" in episode.get("issues", []),
+                "hasSource": bool(episode.get("sourceRange")) and "script.view" in context.permissions,
+                "directorReady": bool(working.get("scriptId") or binding.get("scriptVersionId"))
+                and str(binding.get("scriptVersionId") or "").rsplit("@", 1)[0] in confirmed_directors,
                 "scriptVersionId": binding.get("scriptVersionId") if "script.view" in context.permissions else None,
                 "assetSnapshotId": binding.get("assetSnapshotId") if "asset.view" in context.permissions else None,
                 "state": produced["state"] if can_check_bindings else "restricted",
                 "issue": produced["issue"] if can_check_bindings else None,
                 "shots": sum(b["shots"] for b in produced["boards"]) if "shot.view" in context.permissions else None,
+                "shotsWithMedia": sum(b["withMedia"] for b in produced["boards"])
+                if "shot.view" in context.permissions
+                else None,
+                "formalExport": bool(final)
+                and any(
+                    delivery["format"] == "mp4"
+                    and delivery["status"] == "succeeded"
+                    and delivery["hasFile"]
+                    and delivery["versionId"] == binding.get("finalVideoVersionId")
+                    and delivery["target"] == target_platform
+                    for delivery in produced["deliveries"]
+                ),
                 "finalVersionId": final["id"] if final else None,
                 "timelineId": final["timelineId"] if final else timeline.timeline_id if timeline else None,
                 "approval": approvals.get(final["id"]) if final else None,
-                "assetsReady": bool(binding.get("assetSnapshotId")) and can_check_bindings and not produced["issue"],
+                "assetsReady": "asset.view" in context.permissions
+                and (binding.get("assetSnapshotId"), binding.get("scriptVersionId")) in ready_snapshots,
             }
         )
     count = len(items)
@@ -421,6 +441,8 @@ async def overview(runtime: ProjectsRuntime, context: TrustedWorkspaceContext, r
         key: configuration.get(key)
         for key in (
             "generationMode",
+            "directorStyle",
+            "visualStyle",
             "episodeCount",
             "scheduleDays",
             "teamSeats",

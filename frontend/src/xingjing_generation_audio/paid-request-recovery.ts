@@ -3,7 +3,7 @@ import type { MediaTaskKind } from "./contracts";
 
 export type PaidAudioPayload = {
   action: "create_media_task"; taskId: string; taskKind: MediaTaskKind;
-  resourceType: string; resourceId: string; maxAttempts: number; budgetScope?: BudgetScope;
+  resourceType: string; resourceId: string; maxAttempts: number; budgetScope?: BudgetScope; approvedSpeechText?: string;
 } | { action: "retry_media_task"; taskId: string };
 export interface PaidAudioOperation { key: string; payload: PaidAudioPayload; version?: number }
 
@@ -25,6 +25,8 @@ export function readPaidAudioOperation(key: string): PaidAudioOperation | undefi
       if (!["audio", "subtitle", "lip_sync", "mix"].includes(String(payload.taskKind)) || !identifier(payload.resourceType)
         || !identifier(payload.resourceId) || typeof payload.maxAttempts !== "number" || !Number.isSafeInteger(payload.maxAttempts)
         || payload.maxAttempts < 1 || payload.maxAttempts > 20) return undefined;
+      if (payload.approvedSpeechText !== undefined && (payload.taskKind !== "audio" || payload.resourceType !== "subtitle_cue" ||
+        typeof payload.approvedSpeechText !== "string" || !payload.approvedSpeechText.trim() || Array.from(payload.approvedSpeechText).length > 4000)) return undefined;
       const scope = payload.budgetScope;
       if (scope !== undefined && (!record(scope) || (scope.kind !== "project_shared" && (scope.kind !== "episode"
         || typeof scope.episodeId !== "number" || !Number.isSafeInteger(scope.episodeId) || scope.episodeId < 1)))) return undefined;

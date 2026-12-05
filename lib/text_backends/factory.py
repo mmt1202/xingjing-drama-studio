@@ -18,6 +18,7 @@ async def create_text_backend_for_task(
     project_name: str | None = None,
     *,
     read_only: bool = False,
+    selection: tuple[str, str] | None = None,
 ) -> tuple[TextBackend, str]:
     """从 DB 配置创建文本 backend，随 backend 返回解析层 registry provider_id。
 
@@ -27,7 +28,7 @@ async def create_text_backend_for_task(
     resolver = ConfigResolver(async_session_factory)
 
     async with resolver.session() as r:
-        provider_id, model_id = (
+        provider_id, model_id = selection or (
             await r.text_backend_for_task(task_type, project_name, read_only=True)
             if read_only
             else await r.text_backend_for_task(task_type, project_name)

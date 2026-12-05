@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useLocation, useSearch } from "wouter";
 import { ArrowRight, AudioLines, Captions, ClipboardList, Plus, Search } from "lucide-react";
 import { Pagination } from "@/components/ui/Pagination";
 import { useOptionalProjectFlow } from "@/xingjing_creator_projects/ProjectFlowShell";
@@ -9,6 +10,7 @@ import { StudioHistory, TrackProduction } from "./StudioProduction";
 import { StudioTrackEditor, type StudioMedium, type StudioTrack } from "./StudioTrackEditor";
 import { usePaidMediaAction } from "./usePaidMediaAction";
 import { useStudioText } from "./studio-i18n";
+import { useEpisodeMediaText } from "@/xingjing_postproduction/episode-media-i18n";
 import "./audio-studio.css";
 
 type Tab = StudioMedium | "history";
@@ -48,17 +50,27 @@ export function AudioStudio({
   onEditFilm,
 }: GenerationAudioWorkspaceProps & { api: AudioClient; epoch: string }) {
   const { t } = useStudioText();
-  const register = useOptionalProjectFlow()?.registerGuard;
+  const { t: mediaText } = useEpisodeMediaText();
+  const projectFlow = useOptionalProjectFlow();
+  const register = projectFlow?.registerGuard;
+  const search = useSearch();
+  const [path, setLocation] = useLocation();
+  const params = new URLSearchParams(search);
+  const linkedTrack = params.get("subtitleTrackId") ?? undefined;
   const viewKey = JSON.stringify(["sound-studio", epoch, workspaceId, projectId, episode?.number, pageId]);
-  const [view, setView] = useState(() =>
-    readView(viewKey, {
+  const [view, setView] = useState(() => {
+    const previous = readView(viewKey, {
       tab: pageId === "CR-008" ? "audio" : "subtitle",
       whole: !episode,
       search: "",
       offset: 0,
       selected: null,
-    }),
-  );
+    });
+    if (episode && (params.has("shotId") || params.has("at") || linkedTrack)) {
+      return { tab: "subtitle" as const, whole: false, search: "", offset: 0, selected: linkedTrack ?? (previous.tab === "subtitle" && !previous.whole ? previous.selected : null) };
+    }
+    return previous;
+  });
   const [library, setLibrary] = useState<{ key: string; data: AudioTracksData; total: number }>();
   const [failure, setFailure] = useState<{ key: string; forbidden: boolean }>();
   const [refresh, setRefresh] = useState(0);
@@ -184,6 +196,12 @@ export function AudioStudio({
     setNotice(t("next"));
     setEditorKey((n) => n + 1);
     setView((last) => ({ ...last, offset: 0, search: "", selected: track.id }));
+    if (params.has("subtitleVersionId")) {
+      const next = new URLSearchParams(search);
+      next.delete("subtitleVersionId");
+      next.set("subtitleTrackId", track.id);
+      setLocation(path + "?" + next.toString(), { replace: true });
+    }
     setRefresh((n) => n + 1);
   }
   return (
@@ -199,11 +217,19 @@ export function AudioStudio({
               .filter(Boolean)
               .join(" · ")}
           </p>
-          <h1>{t("title")}</h1>
-          <p>{t("intro")}</p>
+          <h1>{episode ? mediaText("soundTitle") : t("title")}</h1>
+          <p>{episode ? mediaText("soundIntro") : t("intro")}</p>
         </div>
         {onEditFilm && (
-          <button className="as-button as-next" disabled={busy} onClick={onEditFilm}>
+          <button className="as-button as-next" disabled={busy} onClick={() => {
+            if (!episode || !projectFlow) { onEditFilm(); return; }
+            const next = new URLSearchParams();
+            for (const key of ["timelineId", "at", "shotId", "storyboardId", "line"]) {
+              const value = params.get(key);
+              if (value) next.set(key, value);
+            }
+            projectFlow.go("postproduction?" + next.toString(), episode.number);
+          }}>
             {t("editing")}
             <ArrowRight />
           </button>
@@ -353,8 +379,11 @@ export function AudioStudio({
                       projectId={projectId}
                       episode={episode}
                       shotsApi={shotsApi}
+                      cueProduction={!view.whole && canManage ? { locked: costs.locked, revision: refresh, services: active.data.services, submit: paid.submitAndWait } : undefined}
                       medium={medium}
                       track={selected}
+                      linkedTrackId={medium === "subtitle" && linkedTrack === view.selected ? linkedTrack : undefined}
+                      linkedVersionId={medium === "subtitle" && linkedTrack === view.selected ? params.get("subtitleVersionId") ?? undefined : undefined}
                       initialKind={pageId === "CR-008" ? "bgm" : "voiceover"}
                       canManage={canManage}
                       canUpload={Boolean(active.data.services?.canUpload && api.upload)}

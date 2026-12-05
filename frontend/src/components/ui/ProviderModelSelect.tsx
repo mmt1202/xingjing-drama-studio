@@ -11,7 +11,6 @@ import {
   useFloating,
 } from "@floating-ui/react";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
-import { DROPDOWN_PANEL_STYLE } from "@/components/ui/darkroom-tokens";
 import { UI_LAYERS } from "@/utils/ui-layers";
 
 interface ProviderModelSelectProps {
@@ -349,7 +348,7 @@ export function ProviderModelSelect({
           setOpen(!open);
         }}
         onKeyDown={handleTriggerKeyDown}
-        className="flex w-full items-center justify-between gap-2 rounded-[8px] border border-hairline bg-bg-grad-a/55 px-3 py-2 text-[13px] text-text transition-colors hover:border-hairline-strong hover:bg-bg-grad-a/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="xj-dropdown-trigger flex w-full items-center justify-between gap-2 border px-3 py-2 text-[13px] transition-colors"
       >
         <span className={`truncate ${showFallback ? "text-text-3" : ""}`}>{displayText}</span>
         <ChevronDown
@@ -367,8 +366,8 @@ export function ProviderModelSelect({
             // 规则误认为是读取 ref.current，这里安全。
             // eslint-disable-next-line react-hooks/refs
             ref={refs.setFloating}
-            className={`isolate overflow-hidden rounded-[8px] border border-hairline shadow-xl ${UI_LAYERS.modal}`}
-            style={{ ...floatingStyles, ...DROPDOWN_PANEL_STYLE }}
+            className={`xj-dropdown-panel isolate overflow-hidden ${UI_LAYERS.modal}`}
+            style={floatingStyles}
           >
             {showSearch && (
             <div className="relative border-b border-hairline-soft p-2">
@@ -397,7 +396,7 @@ export function ProviderModelSelect({
             id={listboxId}
             role="listbox"
             aria-label={t("select_model_aria")}
-            className="max-h-60 overflow-y-auto"
+            className="max-h-60 overflow-y-auto p-1"
           >
             {showDefault && (
               <button
@@ -408,17 +407,17 @@ export function ProviderModelSelect({
                 id={`${listboxId}-option-0`}
                 role="option"
                 aria-selected={value === ""}
+                data-active={activeIndex === 0}
                 type="button"
                 onClick={() => selectOption("")}
                 onMouseEnter={() => setActiveIndex(0)}
-                className={`flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] transition-colors ${
-                  activeIndex === 0 ? "bg-accent-dim text-text" : "text-text-2 hover:bg-bg-grad-a/45"
-                }`}
+                className="xj-dropdown-option flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] transition-colors"
               >
-                <span>{defaultLabel ?? t("follow_global_default")}</span>
+                <span className="flex-1">{defaultLabel ?? t("follow_global_default")}</span>
                 {defaultHint && (
                   <span className="ml-auto font-mono text-[10.5px] text-text-4">{defaultHint}</span>
                 )}
+                {value === "" && <Check className="size-3.5 shrink-0" aria-hidden="true" />}
               </button>
             )}
 
@@ -449,20 +448,12 @@ export function ProviderModelSelect({
                       id={`${listboxId}-option-${currentFlatIdx}`}
                       role="option"
                       aria-selected={isSelected}
+                      data-active={isActive}
                       type="button"
                       onClick={() => selectOption(fullValue)}
                       onMouseEnter={() => setActiveIndex(currentFlatIdx)}
-                      className={`flex w-full items-start gap-1.5 px-3 py-2 pl-6 text-left text-[12.5px] transition-colors ${
-                        isActive
-                          ? "bg-accent-dim text-text"
-                          : "text-text-2 hover:bg-bg-grad-a/45"
-                      }`}
+                      className="xj-dropdown-option flex w-full items-start gap-2 px-3 py-2 pl-6 text-left text-[12.5px] transition-colors"
                     >
-                      {isSelected ? (
-                        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-2" />
-                      ) : (
-                        <span className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      )}
                       <span className="min-w-0 flex-1">
                         <span className="block truncate">{model}</span>
                         {meta && (
@@ -471,6 +462,7 @@ export function ProviderModelSelect({
                           </span>
                         )}
                       </span>
+                      {isSelected && <Check className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />}
                     </button>
                   );
                 })}

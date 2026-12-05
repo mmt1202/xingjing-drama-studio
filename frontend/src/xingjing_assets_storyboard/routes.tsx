@@ -7,6 +7,7 @@ import { StoryboardWorkspace, type StoryboardWorkspaceProps } from "./Storyboard
 export interface AssetsStoryboardRouteProps {
   readonly workspaceId: string;
   readonly projectId?: string;
+  readonly projectPermissions?: readonly string[];
   readonly episodeId?: string;
   readonly assetId?: string;
   readonly drawing?: string;
@@ -15,36 +16,43 @@ export interface AssetsStoryboardRouteProps {
   readonly projectName?: string;
   readonly api?: AssetsStoryboardPort;
   readonly onNavigate?: AssetsWorkspaceProps["onNavigate"];
+  readonly onOpenShot?: AssetsWorkspaceProps["onOpenShot"];
   readonly onNavigateStoryboard?: StoryboardWorkspaceProps["onNavigate"];
+  readonly fromEpisodeAssets?: boolean;
+  readonly studioSurface?: StoryboardWorkspaceProps["studioSurface"];
+  readonly productionOpen?: boolean;
+  readonly preferredAsset?: StoryboardWorkspaceProps["preferredAsset"];
+  readonly onUpdateShotLocation?: StoryboardWorkspaceProps["onUpdateShotLocation"];
   readonly scriptVersionId?: string;
   readonly scriptId?: string;
   readonly episodeBindings?: AssetsWorkspaceProps["episodeBindings"];
+  readonly episodeActions?: AssetsWorkspaceProps["episodeActions"];
   readonly onReviewScripts?: AssetsWorkspaceProps["onReviewScripts"];
   readonly assetSnapshotId?: string;
   readonly onOpenSmart?: StoryboardWorkspaceProps["onOpenSmart"];
   readonly onSmartChange?: () => void;
 }
 
-function assetProps(props: AssetsStoryboardRouteProps): Pick<AssetsWorkspaceProps, "scope" | "assetId" | "projectName" | "api" | "onNavigate" | "initialScriptVersionId" | "initialScriptId" | "episodeBindings" | "onReviewScripts"> {
-  return { scope: { workspaceId: props.workspaceId, projectId: props.projectId, episodeId: props.episodeId }, assetId: props.assetId, projectName: props.projectName, api: props.api, onNavigate: props.onNavigate, initialScriptVersionId: props.scriptVersionId, initialScriptId: props.scriptId, episodeBindings: props.episodeBindings, onReviewScripts: props.onReviewScripts };
+function assetProps(props: AssetsStoryboardRouteProps): AssetsWorkspaceProps {
+  return { scope: { workspaceId: props.workspaceId, projectId: props.projectId, episodeId: props.episodeId }, assetId: props.assetId, projectName: props.projectName, api: props.api, onNavigate: props.onNavigate, onOpenShot: props.onOpenShot, initialScriptVersionId: props.scriptVersionId, initialScriptId: props.scriptId, episodeBindings: props.episodeBindings, onReviewScripts: props.onReviewScripts, episodeActions: props.episodeActions };
 }
 
-function shotProps(props: AssetsStoryboardRouteProps): Pick<StoryboardWorkspaceProps, "scope" | "shotId" | "projectName" | "api" | "onNavigate" | "initialBoardId" | "initialScriptVersionId" | "initialAssetSnapshotId" | "onOpenSmart" | "onSmartChange"> {
-  return { scope: { workspaceId: props.workspaceId, projectId: props.projectId, episodeId: props.episodeId }, shotId: props.shotId, initialBoardId: props.boardId, projectName: props.projectName, api: props.api, onNavigate: props.onNavigateStoryboard, initialScriptVersionId: props.scriptVersionId, initialAssetSnapshotId: props.assetSnapshotId, onOpenSmart: props.onOpenSmart, onSmartChange: props.onSmartChange };
+function shotProps(props: AssetsStoryboardRouteProps): StoryboardWorkspaceProps {
+  return { scope: { workspaceId: props.workspaceId, projectId: props.projectId, episodeId: props.episodeId }, projectPermissions: props.projectPermissions, shotId: props.shotId, initialBoardId: props.boardId, projectName: props.projectName, api: props.api, onNavigate: props.onNavigateStoryboard, initialScriptVersionId: props.scriptVersionId, initialAssetSnapshotId: props.assetSnapshotId, onOpenSmart: props.onOpenSmart, onSmartChange: props.onSmartChange, fromEpisodeAssets: props.fromEpisodeAssets, preferredAsset: props.preferredAsset, studioSurface: props.studioSurface, productionOpen: props.productionOpen, onUpdateShotLocation: props.onUpdateShotLocation };
 }
 
 export const AssetExtractionPage = (props: AssetsStoryboardRouteProps) => <AssetsWorkspace {...assetProps(props)} view="extract" />;
 export const GlobalAssetLibraryPage = (props: AssetsStoryboardRouteProps) => <AssetsWorkspace {...assetProps(props)} view="library" />;
 export const AssetLibraryPage = (props: AssetsStoryboardRouteProps) => <AssetsWorkspace {...assetProps(props)} view="library" />;
-export const AssetEditorPage = (props: AssetsStoryboardRouteProps) => <AssetsWorkspace {...assetProps(props)} view="editor" />;
-export const CharacterTurnaroundPage = (props: AssetsStoryboardRouteProps) => <AssetsWorkspace {...assetProps(props)} view="turnaround"
+export const AssetEditorPage = (props: AssetsStoryboardRouteProps) => <AssetsWorkspace {...assetProps(props)} view="editor" productionOpen={props.productionOpen} />;
+export const CharacterTurnaroundPage = (props: AssetsStoryboardRouteProps) => <AssetsWorkspace {...assetProps(props)} view="turnaround" productionOpen={props.productionOpen}
   initialDrawing={props.drawing === "reference" || props.drawing === "sheet" ? props.drawing : undefined} />;
-export const ExpressionSetPage = (props: AssetsStoryboardRouteProps) => <AssetsWorkspace {...assetProps(props)} view="expressions" />;
+export const ExpressionSetPage = (props: AssetsStoryboardRouteProps) => <AssetsWorkspace {...assetProps(props)} view="expressions" productionOpen={props.productionOpen} />;
 export const AssetMarketPage = (props: AssetsStoryboardRouteProps) => <AssetsWorkspace {...assetProps(props)} view="market" />;
 export const AssetMarketDetailPage = (props: AssetsStoryboardRouteProps) => <AssetsWorkspace {...assetProps(props)} view="market-detail" />;
 
 export const PromptCenterPage = (props: AssetsStoryboardRouteProps) => <StoryboardWorkspace {...shotProps(props)} view="prompts" />;
-export const ShotListPage = (props: AssetsStoryboardRouteProps) => <StoryboardWorkspace {...shotProps(props)} view="list" />;
+export const ShotListPage = (props: AssetsStoryboardRouteProps) => <StoryboardWorkspace {...shotProps(props)} view="storyboard" />;
 export const ShotBatchEditPage = (props: AssetsStoryboardRouteProps) => <StoryboardWorkspace {...shotProps(props)} view="batch" />;
 export const ShotQualityCheckPage = (props: AssetsStoryboardRouteProps) => <StoryboardWorkspace {...shotProps(props)} view="quality" />;
 export const ShotReplacePage = (props: AssetsStoryboardRouteProps) => <StoryboardWorkspace {...shotProps(props)} view="replace" />;

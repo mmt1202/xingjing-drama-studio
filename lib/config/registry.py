@@ -343,6 +343,10 @@ def _minimax_video_pricing(model_id: str, buckets: dict[tuple[str, int], float])
     return PerVideoBucket(rates={model_id: buckets}, default_model=model_id, currency="CNY")
 
 
+MINIMAX_H3_INCLUDED_IMAGES = 5
+MINIMAX_H3_EXTRA_IMAGE_MINOR = 20
+
+
 # MiniMax 视频按秒 × 分辨率计费（元/秒，CNY）。H3 时长连续取 4–15 秒，离散档表达会退化成
 # 逐秒枚举，故与海螺系列的 (分辨率, 时长) 档价分开走每秒矩阵。
 def _minimax_video_per_second_pricing(model_id: str, rates: dict[str, float]) -> PerSecondMatrix:
@@ -409,6 +413,46 @@ def _agnes_video_pricing(model_id: str, per_second: float) -> PerSecondMatrix:
 
 
 PROVIDER_REGISTRY: dict[str, ProviderMeta] = {
+    "higgsfield": ProviderMeta(
+        display_name="Higgsfield",
+        description="Higgsfield API",
+        required_keys=["api_key"],
+        optional_keys=["base_url"],
+        secret_keys=["api_key"],
+        default_base_url="https://api.higgsfield.ai",
+        default_concurrency={"video": 2},
+        models={
+            model: ModelInfo(
+                display_name=label,
+                media_type="video",
+                capabilities=["generate_audio"],
+                default=model == "bytedance/seedance-2.0",
+                supported_durations=list(range(4, maximum + 1)),
+                resolutions=list(rates),
+                pricing=PerSecondMatrix(
+                    rates={model: {(resolution, None): rate for resolution, rate in rates.items()}},
+                    default_model=model,
+                    dimensions="resolution_only",
+                    currency="USD",
+                    default_resolution="720p",
+                ),
+            )
+            for model, label, maximum, rates in (
+                (
+                    "bytedance/seedance-2.0",
+                    "Seedance 2.0 · Higgsfield",
+                    15,
+                    {"480p": 0.0804, "720p": 0.1735, "1080p": 0.4293, "4k": 0.8907},
+                ),
+                (
+                    "bytedance/seedance-2.5",
+                    "Seedance 2.5 · Higgsfield",
+                    30,
+                    {"480p": 0.1177, "720p": 0.2647, "1080p": 0.6518},
+                ),
+            )
+        },
+    ),
     "gemini-aistudio": ProviderMeta(
         display_name="AI Studio",
         description="Google AI Studio 提供 Gemini 系列模型，支持图片和视频生成，适合快速原型和个人项目。",
@@ -865,12 +909,24 @@ PROVIDER_REGISTRY: dict[str, ProviderMeta] = {
     ),
     "openai": ProviderMeta(
         display_name="OpenAI",
-        description="OpenAI 官方平台，支持 GPT-5.5 / GPT-5.4 文本、GPT Image 2 图片和 Sora 视频生成。",
+        description="OpenAI 官方平台，支持 GPT 文本、GPT Image 图片和 Sora 视频生成。",
         required_keys=["api_key"],
         optional_keys=["base_url", "image_max_workers", "video_max_workers"],
         secret_keys=["api_key"],
         models={
             # --- text ---
+            "gpt-6.2-astra": ModelInfo(
+                display_name="GPT-6.2 Astra",
+                media_type="text",
+                capabilities=["text_generation", "structured_output", "vision"],
+                pricing=_openai_text_pricing("gpt-6.2-astra", 8.00, 40.00),
+            ),
+            "gpt-6.2-sol": ModelInfo(
+                display_name="GPT-6.2 Sol",
+                media_type="text",
+                capabilities=["text_generation", "structured_output", "vision"],
+                pricing=_openai_text_pricing("gpt-6.2-sol", 2.00, 10.00),
+            ),
             "gpt-5.5": ModelInfo(
                 display_name="GPT-5.5",
                 media_type="text",
@@ -1260,8 +1316,8 @@ PROVIDER_REGISTRY: dict[str, ProviderMeta] = {
             ),
             # --- video ---
             # H3：多模态 v2 端点（content[] 数组），768P/2K × 4–15 秒任意整数，两档分辨率
-            # 时长范围一致故无 duration_resolution_constraints。原生立体声、请求无音轨开关，
-            # 故 audio_always_on。能力与取值出处：
+            # 时长范围一致故无 duration_resolution_constraints。generate_audio 控制输出音轨。
+            # 能力与取值出处：
             # https://platform.minimaxi.com/docs/api-reference/video-generation-v2-create.md
             # 定价出处：https://platform.minimaxi.com/docs/guides/pricing-paygo.md
             # （768P 0.50 元/秒、2K 0.80 元/秒）。同页另有输入素材附加费——参考图前 5 张免费、
@@ -1270,8 +1326,7 @@ PROVIDER_REGISTRY: dict[str, ProviderMeta] = {
             "MiniMax-H3": ModelInfo(
                 display_name="MiniMax H3",
                 media_type="video",
-                capabilities=[],
-                audio_always_on=True,
+                capabilities=["generate_audio"],
                 default=True,
                 supported_durations=list(range(4, 16)),
                 resolutions=["768p", "2k"],

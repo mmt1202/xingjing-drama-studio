@@ -30,7 +30,7 @@ export interface VariantInput { id?: string; label: string; coverAssetId: string
 export interface CoverAction { plan: CoverPlan; variant?: CoverVariant; task?: GenerationTask; selection?: { id: string } }
 export interface CoverFilters { q: string; target: string; finalVersionId: string; episodeId: string; offset: number; limit: number }
 export interface CoverApi {
-  catalog(signal?: AbortSignal): Promise<CoverCatalog>;
+  catalog(signal?: AbortSignal, model?: string): Promise<CoverCatalog>;
   list(filters: CoverFilters, signal?: AbortSignal): Promise<CoverPage>;
   detail(id: string, signal?: AbortSignal): Promise<CoverDetail>;
   create(input: PlanInput): Promise<CoverAction>;

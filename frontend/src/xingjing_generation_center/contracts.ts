@@ -8,6 +8,7 @@ export interface CreatorTaskInfo {
   readonly subject: string | null;
   readonly assetKind: string | null;
   readonly sourceAssetId?: string | null;
+  readonly sourceShot?: { readonly boardId: string; readonly shotId: string; readonly episodeId: string };
   readonly episode: number | null;
   readonly shot: string | null;
   readonly state: ProductionState;
@@ -143,6 +144,7 @@ export interface GenerationWorkspaceScope {
   readonly workspaceId: string;
   readonly projectId: string;
   readonly projectName?: string;
+  readonly episodeId?: number;
 }
 
 export type GenerationWorkbenchView =
@@ -152,6 +154,8 @@ export type GenerationWorkbenchView =
   | "video-candidates" | "video-extend" | "video-retry" | "video-stabilize" | "video-upscale";
 
 export interface GenerationSubmission {
+  readonly expectedQuote?: import("./services").GenerationQuote;
+  readonly aiOptions?: Partial<import("@/xingjing_ai/overrides").AiOptions>;
   readonly budget_scope?: GenerationBudgetScope;
   readonly media_type: GenerationMediaType;
   readonly capability: string;
