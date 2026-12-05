@@ -214,6 +214,16 @@ class GenerationQueue:
         # 派生成功时视频任务同时把执行 model 锁进 payload，中断续跑据此沿用同一 model。
         # 锁定只发生在这条派生分支上：显式传 provider_id 的调用没有配套的 model 可锁，
         # 需要锁定视频执行 model 的入队点走派生路径。
+        from lib import ai_runtime
+
+        if media_type in {"image", "video"} and ai_runtime.resolve_execution and not (payload or {}).get("aiExecution"):
+            execution = await ai_runtime.resolve_execution(media_type, project_name)
+            if execution:
+                model = execution["config"]["model"]
+                payload = {**(payload or {}), "aiExecution": execution}
+                for capability in ("t2i", "i2i") if media_type == "image" else ("i2v", "r2v"):
+                    payload[f"{media_type}_provider_{capability}"] = model
+                provider_id = None
         if provider_id is None:
             derived = await _derive_execution_model_for_enqueue(
                 project_name=project_name,
@@ -244,6 +254,12 @@ class GenerationQueue:
                 dependency_index=dependency_index,
                 user_id=user_id,
                 provider_id=provider_id,
+            )
+        if payload is not None and payload.get("aiExecution") and ai_runtime.record_execution:
+            await ai_runtime.record_execution(
+                payload["aiExecution"],
+                status="deduplicated" if result.get("deduped") else "prepared",
+                call={"taskId": result["task_id"], "status": "deduplicated" if result.get("deduped") else "queued"},
             )
         if not result.get("deduped"):
             logger.info("任务入队 task_id=%s type=%s", result["task_id"], task_type)
@@ -353,6 +369,7 @@ class GenerationQueue:
         async with self._task_repo() as repo:
             affected = await repo.mark_succeeded(task_id, result)
         if affected > 0:
+            await self._record_ai_outcome(task_id, "succeeded")
             logger.info("任务成功 task_id=%s", task_id)
         else:
             logger.info("mark_succeeded 0 rows task_id=%s (已被外部翻状态)", task_id)
@@ -363,10 +380,30 @@ class GenerationQueue:
         async with self._task_repo() as repo:
             affected = await repo.mark_failed(task_id, error_message)
         if affected > 0:
+            await self._record_ai_outcome(task_id, "failed")
             logger.warning("任务失败 task_id=%s error=%s", task_id, error_message[:200])
         else:
             logger.info("mark_failed 0 rows task_id=%s (已被外部翻状态)", task_id)
         return affected
+
+    async def _record_ai_outcome(self, task_id: str, status: str) -> None:
+        from lib import ai_runtime
+
+        if ai_runtime.record_execution is None:
+            return
+        task = await self.get_task(task_id)
+        snapshot = ((task or {}).get("payload") or {}).get("aiExecution")
+        if snapshot:
+            await ai_runtime.record_execution(
+                snapshot,
+                status=status,
+                call={
+                    "taskId": task_id,
+                    "status": status,
+                    "model": snapshot["model"]["model"],
+                    "provider": snapshot["model"]["provider"],
+                },
+            )
 
     async def mark_task_cancelled(self, task_id: str, *, cancelled_by: str = "user") -> int:
         """Worker finally 0-rows-cancelled 协议兜底入口（SQL 守卫 status IN queued|cancelling）。

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from sqlalchemy import JSON, CheckConstraint, DateTime, Index, Integer, String, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column
 from sqlalchemy.sql.elements import ColumnElement
 
 from server.xingjing_storyboard.errors import ContractViolation, IdempotencyConflict, VersionConflict
@@ -83,11 +83,23 @@ class SmartStoryboardClaim:
     result_payload: dict[str, object] | None
 
 
+@dataclass(frozen=True, slots=True)
+class SmartStoryboardInput:
+    status: str
+    attempts: int
+    fingerprint: str
+    payload: dict[str, object]
+
+
 class SqlAlchemySmartStoryboardRequestRepository:
     def __init__(self, session_factory: SessionFactory) -> None:
         self._session_factory = session_factory
 
     def input_for(self, scope: StoryboardScope, idempotency_key: str) -> dict[str, object] | None:
+        previous = self.submission_for(scope, idempotency_key)
+        return previous.payload if previous else None
+
+    def submission_for(self, scope: StoryboardScope, idempotency_key: str) -> SmartStoryboardInput | None:
         with self._session_factory() as session:
             row = session.get(
                 SmartStoryboardRequestRow, (scope.tenant_id, scope.workspace_id, scope.project_id, idempotency_key)
@@ -96,7 +108,7 @@ class SqlAlchemySmartStoryboardRequestRepository:
                 return None
             if row.input_payload is None:
                 raise ContractViolation("SMART_STORYBOARD_SOURCE_CONTEXT_MISSING")
-            return dict(row.input_payload)
+            return SmartStoryboardInput(row.status, row.attempts, row.request_fingerprint, dict(row.input_payload))
 
     def claim(
         self,
@@ -107,6 +119,7 @@ class SqlAlchemySmartStoryboardRequestRepository:
         now: datetime,
         stale_after: timedelta = timedelta(minutes=5),
         input_payload: dict[str, object] | None = None,
+        retry_of: SmartStoryboardInput | None = None,
     ) -> SmartStoryboardClaim:
         if not idempotency_key.strip():
             raise ContractViolation("IDEMPOTENCY_KEY_REQUIRED")
@@ -138,10 +151,12 @@ class SqlAlchemySmartStoryboardRequestRepository:
                     )
                     return SmartStoryboardClaim(True, "running", None)
                 return self._claim_existing(
+                    session,
                     row,
                     request_fingerprint=request_fingerprint,
                     now=now,
-                    stale_after=stale_after,
+                    input_payload=input_payload,
+                    retry_of=retry_of,
                 )
         except IntegrityError:
             with self._session_factory() as session, session.begin():
@@ -153,10 +168,12 @@ class SqlAlchemySmartStoryboardRequestRepository:
                 if row is None:
                     raise
                 return self._claim_existing(
+                    session,
                     row,
                     request_fingerprint=request_fingerprint,
                     now=now,
-                    stale_after=stale_after,
+                    input_payload=input_payload,
+                    retry_of=retry_of,
                 )
 
     def succeed(
@@ -199,23 +216,51 @@ class SqlAlchemySmartStoryboardRequestRepository:
 
     @staticmethod
     def _claim_existing(
+        session: Session,
         row: SmartStoryboardRequestRow,
         *,
         request_fingerprint: str,
         now: datetime,
-        stale_after: timedelta,
+        input_payload: dict[str, object] | None,
+        retry_of: SmartStoryboardInput | None,
     ) -> SmartStoryboardClaim:
-        if row.request_fingerprint != request_fingerprint:
+        changed = row.request_fingerprint != request_fingerprint
+        if changed and (
+            retry_of is None
+            or retry_of.status != "failed"
+            or row.status != "failed"
+            or (row.request_fingerprint, row.attempts) != (retry_of.fingerprint, retry_of.attempts)
+            or input_payload is None
+            or row.input_payload is None
+            or any(input_payload.get(key) != row.input_payload.get(key) for key in ("sourceContext", "promptInput"))
+        ):
             raise IdempotencyConflict("IDEMPOTENCY_KEY_REUSED")
         if row.status == "succeeded":
             return SmartStoryboardClaim(False, row.status, row.result_payload)
         if row.status == "running":
             return SmartStoryboardClaim(False, row.status, None)
-        row.status = "running"
-        row.attempts += 1
-        row.failure_reason = None
-        row.updated_at = now
-        return SmartStoryboardClaim(True, row.status, None)
+        # The conditional update also protects failed retries on databases without row locks.
+        attempt = session.scalar(
+            update(SmartStoryboardRequestRow)
+            .where(
+                SmartStoryboardRequestRow.tenant_id == row.tenant_id,
+                SmartStoryboardRequestRow.workspace_id == row.workspace_id,
+                SmartStoryboardRequestRow.project_id == row.project_id,
+                SmartStoryboardRequestRow.idempotency_key == row.idempotency_key,
+                SmartStoryboardRequestRow.status == "failed",
+                SmartStoryboardRequestRow.attempts == row.attempts,
+                SmartStoryboardRequestRow.request_fingerprint == row.request_fingerprint,
+            )
+            .values(
+                status="running",
+                attempts=row.attempts + 1,
+                failure_reason=None,
+                updated_at=now,
+                **({"request_fingerprint": request_fingerprint, "input_payload": input_payload} if changed else {}),
+            )
+            .returning(SmartStoryboardRequestRow.attempts)
+        )
+        return SmartStoryboardClaim(attempt is not None, "running", None)
 
     def _finish(
         self,

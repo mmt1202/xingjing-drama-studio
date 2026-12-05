@@ -14,6 +14,7 @@ import httpx
 
 from server.xingjing_generation.contracts import GenerationRequest
 from server.xingjing_generation.ports import ProviderSubmission
+from server.xingjing_generation.shot_operations import shot_model_prompt
 
 from .artifact_storage import LocalGenerationArtifactStore
 from .input_assets import read_verified_input, validate_input_media
@@ -49,6 +50,9 @@ class HttpGenerationProviderGateway:
         self.input_contract = input_contract
 
     def validate_input_contract(self, request: GenerationRequest) -> None:
+        edit = request.parameters.get("shot_operation")
+        if isinstance(edit, dict) and edit.get("kind") == "region":
+            raise GenerationProviderGatewayError("GENERATION_INPUT_ROLES_UNSUPPORTED")
         if request.input_asset_ids and self.input_contract != "verified-media/v1":
             raise GenerationProviderGatewayError("GENERATION_PROVIDER_INPUT_CONTRACT_UNAVAILABLE")
 
@@ -87,8 +91,8 @@ class HttpGenerationProviderGateway:
             "projectId": request.project_id,
             "mediaType": request.media_type.value,
             "capability": request.capability,
-            "prompt": request.prompt,
-            "parameters": request.parameters,
+            "prompt": shot_model_prompt(request),
+            "parameters": request.provider_parameters(),
             "inputAssetIds": list(request.input_asset_ids),
             "inputAssets": inputs,
             "inputContract": "verified-media/v1",

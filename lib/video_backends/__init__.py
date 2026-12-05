@@ -87,3 +87,8 @@ from lib.providers import PROVIDER_AGNES  # noqa: E402
 from lib.video_backends.agnes import AgnesVideoBackend  # noqa: E402
 
 register_backend(PROVIDER_AGNES, AgnesVideoBackend)
+
+from lib.providers import PROVIDER_HIGGSFIELD  # noqa: E402
+from lib.video_backends.higgsfield import HiggsfieldVideoBackend  # noqa: E402
+
+register_backend(PROVIDER_HIGGSFIELD, HiggsfieldVideoBackend)

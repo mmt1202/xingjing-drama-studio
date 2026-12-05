@@ -14,6 +14,7 @@ import {
   Video,
 } from "lucide-react";
 import { Pagination } from "@/components/ui/Pagination";
+import { AiActionSettings, useActionAiOptions } from "@/xingjing_ai/AiActionSettings";
 import { AssetsStoryboardApiError } from "./api";
 import type {
   AssetsStoryboardPort,
@@ -24,6 +25,7 @@ import type {
 import { useDraftProtection } from "./useDraftProtection";
 import { useSmartShotsTranslation } from "./smart-i18n";
 import { SmartShotDraft } from "./SmartShotDraft";
+import { useShotProductionText } from "./shot-production-i18n";
 import "./smart-storyboard.css";
 
 export type SmartNavigation = (path: string, episode?: number) => void;
@@ -75,7 +77,7 @@ function EpisodePicker({
   );
   const pageSize = 6;
   return (
-    <section className="ss-panel ss-picker" aria-label={t("picker")}>
+    <section className="ss-panel ss-picker xj-dropdown-panel" aria-label={t("picker")}>
       <div className="ss-heading">
         <div>
           <h2>{t("picker")}</h2>
@@ -99,7 +101,7 @@ function EpisodePicker({
           <div className="ss-episodes">
             {matches.slice(offset, offset + pageSize).map((e) => (
               <button
-                className="ss-episode"
+                className="ss-episode xj-dropdown-option"
                 key={e.number}
                 type="button"
                 aria-current={e.number === selected ? "true" : undefined}
@@ -268,6 +270,9 @@ export function SmartStoryboardWorkspace({
   const [busy, setBusy] = useState(false);
   const [confirmAnother, setConfirmAnother] = useState<string>();
   const [createdBoard, setCreatedBoard] = useState<string>();
+  const { t: production } = useShotProductionText();
+  const opened = useRef<string | undefined>(undefined);
+  const [draftTools, setDraftTools] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>();
   const locked = useRef(false);
   const alive = useRef(false);
@@ -299,7 +304,18 @@ export function SmartStoryboardWorkspace({
   }, [api, key, scopeKey, scope.workspaceId, scope.projectId, episodeId]);
   const current = read?.scopeKey === scopeKey ? read : undefined,
     input = current?.value?.selected;
+  const choice = useActionAiOptions(scope.workspaceId, scope.projectId, "storyboard",
+    JSON.stringify([input ? String(input.number) : episodeId, "generateShots"]));
+  useEffect(() => {
+    if (!busy && onOpen && input && createdBoard && createdBoard !== opened.current) {
+      opened.current = createdBoard;
+      onOpen("storyboard?" + new URLSearchParams({ boardId: createdBoard }).toString(), input.number);
+    }
+  }, [busy, createdBoard, input, onOpen]);
   const refreshing = current?.key !== key;
+  const settings = input?.canManage && <AiActionSettings workspaceId={scope.workspaceId} projectId={scope.projectId} scopeKey={choice.key} kind="storyboard"
+    label={[t("episode", { number: input.number }), input.title, t("generate")].filter(Boolean).join(" · ")}
+    value={choice.value} onChange={choice.setValue} disabled={busy || refreshing || !input.command}/>;
   const stale = Boolean(
     input &&
       ((scriptVersionId !== undefined && scriptVersionId !== (input.scriptVersionId ?? "")) ||
@@ -314,6 +330,7 @@ export function SmartStoryboardWorkspace({
   }
   async function generate() {
     if (!input?.command || refreshing || stale || !api.getSmartInputs || locked.current) return;
+    const options = choice.value;
     locked.current = true;
     setConfirmAnother(undefined);
     setBusy(true);
@@ -337,9 +354,11 @@ export function SmartStoryboardWorkspace({
       }
       const result = await api.shotAction(scoped, {
         action: "generateShots",
+        aiOptions: options,
         payload: selected.command.payload,
         idempotencyKey: selected.command.key,
       });
+      if (result.storyboardId || result.shots?.length) choice.consume(options);
       if (!alive.current) return;
       setCreatedBoard(result.shots?.[0]?.storyboardId);
       setFeedback(
@@ -401,7 +420,7 @@ export function SmartStoryboardWorkspace({
                 <strong>{input.title}</strong>
               </div>
               <button
-                className="ss-btn"
+                className="ss-btn xj-dropdown-trigger"
                 disabled={busy}
                 aria-expanded={picker}
                 onClick={() => setPicker(!picker)}
@@ -447,7 +466,11 @@ export function SmartStoryboardWorkspace({
                 <Preparation input={input} open={busy ? undefined : onOpen} />
                 {input.boards.length ? (
                   <>
-                    <SmartShotDraft
+                    {onOpen && <div className="ss-tools"><button type="button" className="ss-primary" disabled={busy}
+                      onClick={() => onOpen("storyboard?" + new URLSearchParams({ boardId: createdBoard ?? input.boards[input.boards.length - 1].id }).toString(), input.number)}>
+                      {production("openStudio")}</button><button type="button" className="ss-btn" aria-expanded={draftTools} disabled={busy}
+                      onClick={() => setDraftTools(!draftTools)}>{production("tools")}</button></div>}
+                    {(!onOpen || draftTools) && <SmartShotDraft
                       key={createdBoard ?? input.number}
                       initialBoardId={createdBoard}
                       scope={{ ...scope, episodeId: String(input.number) }}
@@ -459,9 +482,10 @@ export function SmartStoryboardWorkspace({
                         refresh();
                         onChange?.();
                       }}
-                    />
+                    />}
                     {input.command && (
                       <div className="ss-tools">
+                        {settings}
                         {confirmAnother === input.command.key ? (
                           <>
                             <p className="ss-note">{t("anotherHint")}</p>
@@ -508,6 +532,7 @@ export function SmartStoryboardWorkspace({
                         </p>
                       </div>
                     </div>
+                    {settings}
                     <button
                       className="ss-primary"
                       disabled={busy || refreshing || !input.command}

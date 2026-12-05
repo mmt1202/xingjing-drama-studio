@@ -1,5 +1,6 @@
 import i18n from "@/i18n";
 import { createAuthenticatedFetcher } from "@/utils/auth";
+import type { AiSelection } from "@/xingjing_ai/overrides";
 import { CreatorApiError } from "./api";
 import type { Chapter } from "@/xingjing_source_planning/api";
 
@@ -26,7 +27,7 @@ export interface ProductionCatalog {
   scripts: { id: string; title: string; version: number; digest: string }[];
   snapshots: { id: string; scriptVersionId: string; digest: string; valid: boolean; assets: { id: string; versionId: string }[] }[];
   finals: { id: string; episodeId: string; finalVideoId: string; createdAt: string }[];
-  items: { episode: number; state: string; issue: string | null; boards: { id: string; version: number; shots: number }[]; deliveries: { id: string; versionId: string; target: string; format: string; status: string; createdAt: string }[] }[];
+  items: { episode: number; state: string; issue: string | null; boards: { id: string; version: number; shots: number }[]; deliveries: { id: string; versionId: string; target: string; format: string; status: string; hasFile?: boolean; createdAt: string }[] }[];
 }
 export interface ProductionCommand {
   episode: number; title: string; endpoint: "shots/actions" | "exports"; payload: Record<string, unknown>;
@@ -116,7 +117,20 @@ export function createEpisodesApi(getAccessToken: () => string | null) {
     costs: (id: string) => request<EpisodeCosts>(id, "/costs"),
     production: (id: string) => request<ProductionCatalog>(id, "/production"),
     prepare: (id: string, revision: string, episodes: number[], action: "storyboards" | "packages", target: string) => request<ProductionCommand[]>(id, "/production/prepare", { method: "POST", headers: { "If-Match": `"${revision}"` }, body: JSON.stringify({ episodes, action, target }) }),
-    execute: (id: string, command: ProductionCommand) => request<{ delivery?: { request_id: string; status: string }; shots?: unknown[] }>(id, "", { method: "POST", headers: { "Idempotency-Key": command.idempotencyKey }, body: JSON.stringify(command.payload) }, command.endpoint),
+    execute: async (id: string, command: ProductionCommand, aiOptions?: AiSelection) => {
+      let key = command.idempotencyKey;
+      let body = command.payload;
+      if (command.endpoint === "shots/actions" && aiOptions && Object.keys(aiOptions).length) {
+        const settings = Object.entries(aiOptions).sort(([left], [right]) => left.localeCompare(right, "en"));
+        const signature = new TextEncoder().encode(JSON.stringify([key, settings]));
+        const digest = await crypto.subtle.digest("SHA-256", signature);
+        key = "ep-" + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+        body = { ...body, aiOptions };
+      }
+      return request<{ delivery?: { request_id: string; status: string }; shots?: unknown[] }>(id, "", {
+        method: "POST", headers: { "Idempotency-Key": key }, body: JSON.stringify(body),
+      }, command.endpoint);
+    },
     save: async (id: string, revision: string, items: Episode[], options?: { budgetAccess?: boolean; applyBudgetLimits?: boolean }) => {
       const values = items.map((item) => {
         const draft = episodeDraft(item);

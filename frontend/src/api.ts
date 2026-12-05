@@ -72,6 +72,7 @@ import type {
   UpdateAgentCredentialRequest,
 } from "@/types/agent-credential";
 import { getToken, clearToken, authenticatedFetch } from "@/utils/auth";
+import type { AiSelection } from "@/xingjing_ai/overrides";
 import { isDemoProject } from "@/onboarding/demo-project";
 import i18n from "./i18n";
 
@@ -1893,15 +1894,19 @@ class API {
     content: string,
     sessionId?: string | null,
     images?: Array<{ data: string; media_type: string }>,
-    clientKey?: string
+    clientKey?: string,
+    workspaceId?: string,
+    aiOptions?: AiSelection
   ): Promise<{ session_id: string; status: string; entry: TimelineEntry | null }> {
     return this.request(`${this.assistantBase(projectName)}/sessions/send`, {
       method: "POST",
+      headers: { "Content-Type": "application/json", ...(workspaceId ? { "X-Workspace-Id": workspaceId } : {}) },
       body: JSON.stringify({
         content,
         session_id: sessionId || undefined,
         images: images || [],
         client_key: clientKey || undefined,
+        aiOptions,
       }),
     });
   }

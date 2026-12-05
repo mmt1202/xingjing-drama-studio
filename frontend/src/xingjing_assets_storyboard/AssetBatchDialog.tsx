@@ -18,6 +18,7 @@ type Mode = "both" | "register" | "review";
 type RowResult = { label: string; failed?: boolean };
 type Props = {
   tab: "rights" | "production";
+  referenceBatch?: boolean;
   style?: ProjectArtDirection;
   onEditStyle?: () => void;
   onReloadStyle: () => void;
@@ -33,6 +34,7 @@ function needsRecord(asset: AssetItem) {
 
 export function AssetBatchDialog({
   tab,
+  referenceBatch,
   style,
   onEditStyle,
   onReloadStyle,
@@ -341,6 +343,7 @@ export function AssetBatchDialog({
         <div hidden={section !== "production"}>
           <BatchProduction
             assets={assets}
+            initialStep={referenceBatch ? "reference" : undefined}
             scope={scope}
             api={api}
             style={style}

@@ -62,6 +62,11 @@ class RenderService:
         self._clock = clock
         self._billing_policy = billing_policy
 
+    def quote(self, duration_ms: int, width: int, height: int) -> tuple[str, int]:
+        return self._billing_policy.currency, self._billing_policy.estimate_minor(
+            duration_ms=duration_ms, width=width, height=height
+        )
+
     async def _require_manage(self, context: AccessContext, *, action: str, object_id: str) -> None:
         if Permission.FINAL_MANAGE in context.permissions:
             return

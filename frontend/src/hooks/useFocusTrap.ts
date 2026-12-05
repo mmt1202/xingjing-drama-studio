@@ -26,6 +26,7 @@ export function useFocusTrap(
   ref: RefObject<HTMLElement | null>,
   active = true,
   returnTargetRef?: RefObject<HTMLElement | null>,
+  isFront?: () => boolean,
 ) {
   useEffect(() => {
     if (!active) return;
@@ -39,7 +40,7 @@ export function useFocusTrap(
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Tab") return;
+      if (e.key !== "Tab" || e.defaultPrevented || (isFront && !isFront())) return;
       const items = getFocusable(container);
       if (items.length === 0) {
         e.preventDefault();
@@ -73,5 +74,5 @@ export function useFocusTrap(
         ?? (container.contains(fallbackReturnTarget) ? null : fallbackReturnTarget);
       target?.focus?.();
     };
-  }, [ref, active, returnTargetRef]);
+  }, [ref, active, returnTargetRef, isFront]);
 }

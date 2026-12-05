@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronRight, Film, LockKeyhole, RefreshCw } from "lucide-react";
+import { ArrowLeft, RefreshCw } from "lucide-react";
 import { useLocation, useSearch } from "wouter";
 import { CreatorShell } from "@/xingjing_creator_home/CreatorShell";
 import { NotificationCenter } from "@/xingjing_notifications/NotificationCenter";
@@ -12,7 +12,10 @@ import { getTokenForSession } from "@/utils/auth";
 import { createCreatorProjectsApi, CreatorApiError } from "./api";
 import type { ProjectControl, ProjectControlApi } from "./control-api";
 import { useControlTranslation } from "./control-i18n";
-import { compactEpisodeTitle } from "./episode-title";
+import { EpisodeJourneyHeader } from "./EpisodeJourneyHeader";
+import { EpisodeWorkbench } from "./EpisodeWorkbench";
+import { freeCanvasGate, rememberEpisode, rememberPosition, resumeTarget, stepForStage, stepTarget, type ProductionStep } from "./creator-journey";
+import { useJourneyText } from "./journey-i18n";
 import { productionNavigationQuery } from "./production-navigation";
 import { useEpisodeWorkflowTranslation } from "./episode-workflow-i18n";
 import { projectOwnerId, projectOwnerName } from "./project-owner";
@@ -37,9 +40,10 @@ function activeStage(slug: string) {
   if (["control", "episodes", "episode-split-editor"].includes(slug)) return "control";
   if (["script-import", "script-lab", "source", "rewrite", "versions", "source-mapping"].includes(slug)) return "script";
   if (slug === "script-checkup") return "checkup";
-  if (slug === "ai-director") return "director";
-  if (slug.includes("asset") || slug === "prompts") return "assets";
+  if (slug === "ai-director" || slug === "director-assets") return "director";
+  if (slug.includes("asset")) return "assets";
   if (slug.startsWith("shots")) return "shots";
+  if (slug === "prompts") return "shots";
   if (slug === "storyboard") return "storyboard";
   if (["generation", "tasks"].includes(slug)) return "generation";
   if (/audio|subtitle|lip-sync|bgm-sfx/.test(slug)) return "audio";
@@ -54,6 +58,7 @@ export function ProjectFlowShell({ api, workspaceId, projectId, slug, itemId, ch
   api: ProjectControlApi; workspaceId: string; projectId: string; slug: string; itemId?: string; children: ReactNode;
 }) {
   const { t } = useControlTranslation();
+  const { t: journey } = useJourneyText();
   const { t: workflow } = useEpisodeWorkflowTranslation();
   const [location, navigate] = useLocation();
   const search = useSearch();
@@ -69,7 +74,6 @@ export function ProjectFlowShell({ api, workspaceId, projectId, slug, itemId, ch
   const [loading, setLoading] = useState(true);
   const [loadedKey, setLoadedKey] = useState("");
   const [reload, setReload] = useState(0);
-  const [gate, setGate] = useState<string>();
   const [navigationBlocked, setNavigationBlocked] = useState(false);
   const guards = useRef(new Set<() => boolean>());
   const registerGuard = useCallback((guard: () => boolean) => {
@@ -81,7 +85,6 @@ export function ProjectFlowShell({ api, workspaceId, projectId, slug, itemId, ch
   }, []);
   const params = new URLSearchParams(search);
   const episodeId = params.get("episodeId");
-  const objectId = (slug !== "generation" && slug !== "collaboration" ? itemId : undefined) ?? params.get("projectVersion") ?? params.get("timelineId") ?? params.get("taskId");
   const filters = slug === "control" ? new URLSearchParams({ days: params.get("days") ?? "0", q: params.get("q") ?? "", episodeState: params.get("episodeState") ?? "", offset: params.get("offset") ?? "0" }).toString() : "";
   const requestKey = `${projectId}:${filters}:${slug}:${itemId ?? ""}:${reload}`;
   useEffect(() => {
@@ -147,7 +150,6 @@ export function ProjectFlowShell({ api, workspaceId, projectId, slug, itemId, ch
     query = productionNavigationQuery({ path, currentPath: slug, currentQuery: params, targetQuery: query,
       episodes: validData?.episodes ?? [], episodeOverride: number, inheritContext: !restoringVersionReturn,
       targetPlatform: validData?.project.targetPlatform ?? "douyin" });
-    setGate(undefined);
     navigate(`${base}/${path}${query.size ? `?${query}` : ""}`);
   }
   function goWorkspace(target: string) {
@@ -157,7 +159,29 @@ export function ProjectFlowShell({ api, workspaceId, projectId, slug, itemId, ch
     navigate(`${workspaceBase}/${path}${query ? `?${query}` : ""}`);
   }
   const active = activeStage(slug);
-  const hasShots = episode ? Boolean(episode.shots) : validData?.episodes.some((item) => Boolean(item.shots));
+  const selectedStep = slug === "tasks" ? undefined : stepForStage(active);
+  const actor = workspaceAccess?.actorId;
+  const resume = !slug || slug === "resume";
+  const restored = validData ? resumeTarget(validData, actor, episode) : undefined;
+  const workbenchEpisode = episode ?? restored?.episode;
+  useEffect(() => {
+    if (resume && actor && validData && episode && !validData.project.archived) rememberEpisode(actor, validData, episode);
+  }, [resume, actor, validData, episode]);
+  useEffect(() => {
+    if (!validData || !episode || !actor || resume || validData.project.archived) return;
+    const route = slug === "generation" && itemId ? slug + "/" + itemId : slug;
+    rememberPosition(actor, validData, episode, route, search);
+  }, [actor, episode, itemId, resume, search, slug, validData]);
+  useEffect(() => {
+    if (resume && validData && (validData.project.archived || validData.project.setupState === "draft")) {
+      navigate(base + "/control", { replace: true });
+    }
+  }, [base, navigate, resume, validData]);
+  function openStep(step: ProductionStep, chosen = episode) {
+    if (!validData) return;
+    const resumed = resumeTarget(validData, actor, chosen ?? (resume ? workbenchEpisode : undefined), step);
+    go(resumed.target, resumed.episode?.episode);
+  }
   const stages = validData?.stages.map((stage) => {
     if (stage.id === "storyboard" && (stage.reason === "shots" || (!stage.reason && episode && !episode.shots))) {
       return { ...stage, reason: "shots", recovery: "shots-smart" };
@@ -168,14 +192,9 @@ export function ProjectFlowShell({ api, workspaceId, projectId, slug, itemId, ch
     if (stage.id === "shots" && !episode.assetsReady && !episode.shots) return { ...stage, reason: "assets", recovery: "episodes" };
     return stage;
   }) ?? [];
-  const selectedGate = stages.find((s) => s.id === gate && s.reason);
-  const navigationStages = stages.map((stage) => {
-    if (stage.id === "shots" && (stage.reason === "assets" || stage.reason === "frozen" || (!stage.reason && !hasShots))) {
-      return { ...stage, reason: null, target: "shots-smart" };
-    }
-    return stage;
-  });
   const readingScripts = slug === "script-import";
+  const studio = slug === "storyboard" || (slug === "shots" && !itemId);
+  const freeCanvas = studio && params.get("view") === "free";
   const isCover = slug === "cover-generate" || slug === "cover-title-ab-test";
   const coverReason = !validData ? null
     : !["project.view", "final.view", "settings.view"].every((permission) => validData.permissions.includes(permission)) ? "permission"
@@ -183,49 +202,56 @@ export function ProjectFlowShell({ api, workspaceId, projectId, slug, itemId, ch
         : validData.project.setupState && validData.project.setupState !== "ready" ? "setup"
           : episode ? !episode.finalVersionId ? "finals" : null
             : !validData.episodes.some((item) => item.finalVersionId) ? "finals" : null;
-  const pageGate = isCover ? coverReason ? { id: "export", reason: coverReason, recovery: coverReason === "setup" ? "guided-create" : coverReason === "finals" ? "postproduction" : null } : undefined
+  const pageGate = freeCanvas && validData ? freeCanvasGate(validData)
+    : isCover ? coverReason ? { id: "export", reason: coverReason, recovery: coverReason === "setup" ? "guided-create" : coverReason === "finals" ? "postproduction" : null } : undefined
     : stages.find((s) => s.id === active && s.reason && !(slug === "assets-extract" && s.reason === "frozen")
       && !(slug === "shots-smart" && (s.reason === "assets" || s.reason === "frozen")));
-  return <CreatorShell active="projects" title={t(`stage.${active}`)} workspaceLabel={workspaceAccess?.workspaceName ?? workspaceId} permissions={workspaceAccess?.permissions ?? []} notifications={workspaceAccess ? <NotificationCenter workspaceId={workspaceId} actorId={workspaceAccess.actorId} token={token} permissions={workspaceAccess.permissions} onNavigate={goWorkspace} registerNavigationGuard={registerGuard} /> : undefined} onNavigate={goWorkspace} onWorkspace={() => { if (canLeave()) navigate("/workspace-select"); }}>
+  const emptyStudio = studio && !freeCanvas && validData && !freeCanvasGate(validData)
+    && !!pageGate?.reason && ["shots", "assets", "source", "frozen"].includes(pageGate.reason);
+  const defaultToFree = !invalidEpisode && emptyStudio && !params.has("view") && !params.has("shotId") && !params.has("boardId");
+  useEffect(() => {
+    if (!defaultToFree) return;
+    const query = new URLSearchParams(search);
+    query.set("view", "free");
+    navigate(base + "/" + slug + "?" + query.toString(), { replace: true });
+  }, [base, defaultToFree, navigate, search, slug]);
+  const returnTo = episode && params.get("returnTo");
+  const studioBack = episode && returnTo === "episodes" ? { label: workflow("back", { number: episode.episode }), open: () => go("episodes", episode.episode) }
+    : episode && returnTo === "shots-smart" ? { label: t("returnToShots", { number: episode.episode }), open: () => go("shots-smart", episode.episode) }
+    : { label: journey(episode ? "workbenchReturn" : "workbench"), open: () => go("resume", episode?.episode ?? null) };
+  const journeyHeader = validData && <EpisodeJourneyHeader data={validData} selected={resume ? workbenchEpisode : episode} active={selectedStep} go={go} openStep={openStep}
+    studioBack={studio ? studioBack : undefined} openLibrary={() => goWorkspace("projects")} switchEpisode={item => {
+      if (resume) go("resume", item.episode);
+      else if (studio) go(freeCanvas || !item.shots ? "storyboard?view=free" : params.get("view") === "table" ? "storyboard?view=table" : "storyboard?view=canvas", item.episode);
+      else if (selectedStep) openStep(selectedStep, item);
+      else { const position = resumeTarget(validData, actor, item); go(position.target, item.episode); }
+    }} />;
+  return <CreatorShell active="projects" studioContext={studio ? journeyHeader ?? null : undefined} title={resume ? journey("workbench") : selectedStep ? journey(selectedStep === "shots" && validData?.project.configuration?.generationMode === "reference_video" ? "pictures" : selectedStep) : journey("tools")} workspaceLabel={workspaceAccess?.workspaceName ?? ""} permissions={workspaceAccess?.permissions ?? []} notifications={workspaceAccess ? <NotificationCenter workspaceId={workspaceId} actorId={workspaceAccess.actorId} token={token} permissions={workspaceAccess.permissions} onNavigate={goWorkspace} registerNavigationGuard={registerGuard} /> : undefined} onNavigate={goWorkspace} onWorkspace={() => { if (canLeave()) navigate("/workspace-select"); }}>
     <div className="xj-project-layout" data-script-reading={readingScripts || undefined}>
-      <section className="xj-project-card" aria-label={t("projectIdentity")}>
-        {validData ? <>
-          <div className="xj-project-identity">
-            <div className="flex min-w-0 flex-1 items-start gap-4">
-              <div className="xj-project-poster" aria-hidden="true"><Film size={23} className="text-violet-200" /></div>
-              <div className="min-w-0 flex-1">
-                <button className="max-w-full truncate text-left text-lg font-semibold text-white hover:text-violet-200" title={validData.project.name} onClick={() => go("control")}>{validData.project.name}</button>
-                {!readingScripts && <><div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-400"><span className="rounded-full border border-white/10 bg-white/[.03] px-3 py-1">{t(`projectType.${validData.project.type}`, { defaultValue: validData.project.type })}</span><span className="rounded-full border border-white/10 bg-white/[.03] px-3 py-1">{t("planned", { count: validData.plannedCount })}</span><span>{t("productionState")}: {t(`status.${validData.project.archived ? "archived" : validData.project.productionStatus}`, { defaultValue: validData.project.productionStatus })}</span></div>
-                <dl className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-[11px] leading-5 text-slate-500">{[...(active === "assets" || active === "shots" || active === "storyboard" || active === "audio" || slug === "tasks" || slug === "episodes" || slug === "episode-split-editor" ? [] : [["projectId", validData.project.id]]), ["target", validData.project.targetPlatform], ["owner", ownerDisplayName], ["version", validData.project.version]].map(([label, value]) => <div key={label} className="flex min-w-0 max-w-full gap-2"><dt>{t(String(label))}</dt><dd className="min-w-0 truncate text-slate-300" title={String(value)}>{value}</dd></div>)}</dl></>}
-              </div>
-            </div>
-            <div className="flex shrink-0 flex-col items-start gap-3 sm:items-end">
-              {!readingScripts && <div className="text-left sm:text-right"><p className="text-[11px] text-slate-500">{t("currentStage")}</p><span className="mt-2 inline-flex rounded-full border border-violet-300/20 bg-gradient-to-r from-violet-500/30 to-orange-400/15 px-4 py-2 text-sm text-white">{t(`stage.${active}`)}</span></div>}
-              <button className="xj-shell-button" disabled={!workspaceAccess?.permissions.includes("project.view")} onClick={() => goWorkspace("projects")}><ArrowLeft size={14} />{t("library")}</button>
-            </div>
-          </div>
-          <div className="xj-project-flow">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="text-[11px] text-slate-500">{t("flow")}</p><label className="flex max-w-full items-center gap-3 text-xs text-slate-400"><span className="shrink-0">{t("context")}</span><select aria-label={t("context")} value={episodeId ?? ""} className="min-w-0 max-w-72 rounded-xl border border-white/10 bg-[#171B27] px-3 py-2 text-sm text-slate-200" onChange={(event) => {
-              const target = slug === "generation" && itemId ? `${slug}/${itemId}` : slug === "collaboration" && itemId ? `${slug}/${itemId}` : slug;
-              go(target, event.target.value ? Number(event.target.value) : null);
-            }} title={validData.episodes.find((item) => String(item.episode) === episodeId)?.title}><option value="">{t("allEpisodes")}</option>{invalidEpisode ? <option value={episodeId ?? ""}>{t("invalidEpisode")}</option> : null}{validData.episodes.map((item) => <option key={item.episode} value={item.episode} title={item.title}>{t("episode", { number: item.episode })} · {compactEpisodeTitle(item.title)}</option>)}</select></label></div>
-            <nav aria-label={t("flow")} className="flex flex-wrap gap-2">{navigationStages.map((stage) => <button key={stage.id} className="xj-project-stage" aria-current={stage.id === active ? "step" : undefined} aria-disabled={Boolean(stage.reason)} title={stage.reason ? t(`gate.${stage.reason}`) : t(`stage.${stage.id}`)} onClick={() => stage.reason ? setGate(stage.id) : go(stage.target)}>{t(`stage.${stage.id}`)}{stage.reason ? <LockKeyhole size={12} /> : null}</button>)}</nav>
-            {objectId && active !== "assets" && slug !== "tasks" ? <p className="mt-3 truncate text-[11px] text-slate-500" title={objectId}>{t("object")}: {objectId}</p> : null}
-            {selectedGate ? <div role="status" className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-amber-600/30 bg-amber-500/5 p-3 text-sm text-amber-200"><span>{t(`stage.${selectedGate.id}`)} · {t(`gate.${selectedGate.reason}`)}</span>{selectedGate.recovery ? <button className={controlButton} onClick={() => go(selectedGate.recovery!)}>{t("recovery")}<ChevronRight size={14} /></button> : null}</div> : null}
-          </div>
-        </> : <p className="px-6 py-5 text-sm text-slate-500">{t(error ? "projectIdentity" : "loading")}</p>}
-      </section>
+      {!studio && journeyHeader}
       {workspaceUnavailable ? <p role="status" className="mt-4 text-xs leading-6 text-amber-200">{t("workspaceNavigationUnavailable")} <button className="underline underline-offset-4" onClick={() => setWorkspaceReload((value) => value + 1)}>{t("retry")}</button></p> : null}
       {navigationBlocked ? <p role="status" className="mt-4 rounded-xl border border-amber-500/20 bg-amber-500/[.04] p-3 text-sm text-amber-200">{t("saveBeforeNavigate")}</p> : null}
       <div className="xj-project-surface">
-        {episode && slug !== "episodes" && params.get("returnTo") === "episodes" && <button type="button" className={controlButton + " mb-4"} onClick={() => go("episodes", episode.episode)}><ArrowLeft size={15} aria-hidden="true" />{workflow("back", { number: episode.episode })}</button>}
-        {episode && slug !== "shots-smart" && params.get("returnTo") === "shots-smart" ? <button type="button" className={controlButton + " mb-4"} onClick={() => go("shots-smart", episode.episode)}><ArrowLeft size={15}/>{t("returnToShots", {number:episode.episode})}</button> : null}
-        {error ? <section role="alert" className="rounded-xl border border-red-400/30 p-6"><h1>{t("failed")}</h1><p className="my-3 text-sm text-slate-400">{t(apiError?.status === 403 ? "forbidden" : apiError?.status === 404 ? "missing" : "notSaved")}</p>{apiError?.requestId ? <p className="mb-3 font-mono text-xs">{apiError.requestId}</p> : null}<button className={controlButton} onClick={refresh}><RefreshCw size={14} />{t("retry")}</button></section>
+        {!studio && !resume && episode && <button type="button" className={controlButton + " mb-4"} onClick={() => go("resume", episode.episode)}><ArrowLeft size={15} aria-hidden="true" />{journey("workbenchReturn")}</button>}
+        {!studio && episode && slug !== "episodes" && returnTo === "episodes" && <button type="button" className={controlButton + " mb-4"} onClick={() => go("episodes", episode.episode)}><ArrowLeft size={15} aria-hidden="true" />{workflow("back", { number: episode.episode })}</button>}
+        {!studio && episode && slug !== "shots-smart" && returnTo === "shots-smart" ? <button type="button" className={controlButton + " mb-4"} onClick={() => go("shots-smart", episode.episode)}><ArrowLeft size={15}/>{t("returnToShots", {number:episode.episode})}</button> : null}
+        {error ? <section role="alert" className="rounded-xl border border-red-400/30 p-6"><h1>{t("failed")}</h1><p className="my-3 text-sm text-slate-400">{t(apiError?.status === 403 ? "forbidden" : apiError?.status === 404 ? "missing" : "notSaved")}</p>{apiError?.requestId ? <details className="mb-3 text-xs"><summary>{journey("diagnostic")}</summary><code>{apiError.requestId}</code></details> : null}<button className={controlButton} onClick={refresh}><RefreshCw size={14} />{t("retry")}</button></section>
           : data?.project.id === projectId && data.workspaceId !== workspaceId ? <section role="alert" className="p-6"><p>{t("missing")}</p><button className={controlButton + " mt-4"} disabled={!workspaceAccess?.permissions.includes("project.view")} onClick={() => goWorkspace("projects")}>{t("library")}</button></section>
-          : !validData ? <p role="status" className="p-12 text-center text-slate-400">{t("loading")}</p>
+          : !validData || (resume && !actor && !workspaceUnavailable) ? <p role="status" className="p-12 text-center text-slate-400">{t("loading")}</p>
           : invalidEpisode ? <section role="alert" className="p-6"><p>{t("invalidEpisode")}</p><button className={controlButton + " mt-4"} onClick={() => go("control", null)}>{t("title")}</button></section>
-          : pageGate ? <section role="status" className="rounded-xl border border-amber-400/30 p-6"><h1 className="text-lg">{t(`stage.${pageGate.id}`)}</h1><p className="my-4 text-sm text-amber-200">{t(`gate.${pageGate.reason}`)}</p>{pageGate.recovery ? <button className={controlButton} onClick={() => go(pageGate.recovery!)}>{t("recovery")}</button> : null}</section>
-          : <FlowContext.Provider value={{ data: validData, ownerDisplayName, loading: loading || loadedKey !== requestKey, refresh, go, registerGuard }}><div key={`${projectId}:${location}:${readingScripts || slug === "episodes" || slug === "episode-split-editor" ? "" : episodeId ?? ""}:${params.get("timelineId") ?? ""}`}>{slug === "generation" ? <p className="mb-4 text-xs leading-6 text-slate-400">{t("projectWide")}</p> : null}{children}</div></FlowContext.Provider>}
+          : resume ? <EpisodeWorkbench key={`${projectId}:${workbenchEpisode?.episode ?? ""}`} data={validData} episode={workbenchEpisode} actor={actor} next={restored?.target ?? "script-import"} nextStep={restored?.step} go={go}/>
+          : defaultToFree ? <p role="status" className="p-6">{t("loading")}</p>
+          : pageGate ? <section role="status" className="rounded-xl border border-amber-400/25 p-6">
+            <h1 className="text-lg font-semibold">{selectedStep ? journey(selectedStep) : t(`stage.${pageGate.id}`)}</h1>
+            <p className="my-4 text-sm text-amber-100">{pageGate.reason === "permission" ? journey("summary")
+              : pageGate.id === "assets" && pageGate.reason === "frozen" ? journey("sourceGate")
+              : pageGate.id === "export" && pageGate.reason === "finals" ? journey("exportGate") : t(`gate.${pageGate.reason}`)}</p>
+            {pageGate.recovery && <button className={controlButton} onClick={() => go(pageGate.id === "assets" && pageGate.reason === "frozen" ? stepTarget("script", validData, episode) : pageGate.recovery!)}>
+              {pageGate.id === "assets" && pageGate.reason === "frozen" ? journey("toScript") : pageGate.id === "export" && pageGate.reason === "finals" ? journey("toEdit") : t("recovery")}</button>}
+            {episode && pageGate.id === "export" && pageGate.reason === "finals" && <button className={controlButton + " ml-2"} onClick={() => go("episodes", episode.episode)}>{journey("bindFinal")}</button>}
+            {emptyStudio && <button type="button" className={controlButton + " ml-2"} onClick={() => go("storyboard?view=free", episode?.episode ?? null)}>{journey("openFreeCanvas")}</button>}
+          </section>
+          : <FlowContext.Provider value={{ data: validData, ownerDisplayName, loading: loading || loadedKey !== requestKey, refresh, go, registerGuard }}><div key={`${projectId}:${location}:${readingScripts || slug === "episodes" || slug === "episode-split-editor" ? "" : episodeId ?? ""}:${params.get("timelineId") ?? ""}`}>{children}</div></FlowContext.Provider>}
       </div>
     </div>
   </CreatorShell>;

@@ -7,6 +7,8 @@ export interface ControlEpisode {
   episode: number; title: string; state: string; issue: string | null; shots: number | null;
   finalVersionId: string | null; timelineId: string | null; approval: string | null;
   assetsReady: boolean;
+  sourceChanged?: boolean; hasSource?: boolean; directorReady?: boolean;
+  shotsWithMedia?: number | null; formalExport?: boolean;
   scriptId?: string | null; scriptVersionId?: string | null; assetSnapshotId?: string | null;
 }
 export interface ProjectControl {

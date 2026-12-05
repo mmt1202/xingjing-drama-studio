@@ -1,0 +1,109 @@
+.xj-episode-preview {
+  padding: .65rem;
+  border: 1px solid #484554;
+  border-radius: 12px;
+  background: #11131b;
+}
+
+.xj-episode-preview-controls {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  padding: .15rem .3rem .7rem;
+  background: #11131b;
+}
+
+.xj-episode-preview-position {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  flex: 1 1 12rem;
+  gap: .35rem .75rem;
+  color: #bfc6d7;
+  font-size: .8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.xj-episode-preview-position strong {
+  color: #f3f1f8;
+  font-size: .94rem;
+}
+
+.xj-episode-preview-transport { display: flex; flex-wrap: wrap; gap: .5rem; }
+.xj-episode-preview-transport .xj-board-action { min-width: 2.75rem; min-height: 2.75rem; justify-content: center; }
+
+.xj-timed-frame { display: grid; place-items: center; min-height: 7rem; color: #c1bbd1; }
+.xj-timed-frame img, .xj-timed-frame video { display: block; max-height: 35dvh; max-width: 100%; object-fit: contain; }
+
+.xj-preview-story {
+  padding: clamp(.75rem, 3vw, 1.3rem);
+  border: 1px solid #3d3d4d;
+  border-radius: 9px;
+  background: #1a1c28;
+  overflow-wrap: anywhere;
+}
+
+.xj-preview-story-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .75rem 1rem;
+}
+
+.xj-preview-story-heading > div { flex: 1 1 14rem; min-width: 0; }
+.xj-preview-story-heading button { scroll-margin-block-start: 5.5rem; }
+
+.xj-preview-story-heading h3 {
+  margin-top: .35rem;
+  color: #f3f1f8;
+  font-size: 1.1rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.xj-preview-story-status {
+  display: flex;
+  align-items: center;
+  gap: .42rem;
+  color: #f4cc91;
+  font-size: .8rem;
+  font-weight: 600;
+}
+
+.xj-preview-story dl {
+  display: grid;
+  gap: .65rem;
+  margin-top: .8rem;
+}
+
+.xj-preview-story dt { color: #c6bfd7; font-size: .8rem; }
+
+.xj-preview-story dd {
+  margin-top: .2rem;
+  color: #eeeaf7;
+  font-size: .92rem;
+  line-height: 1.6;
+}
+
+.xj-preview-story dd p { max-width: 75ch; white-space: pre-wrap; }
+.xj-preview-story dd p + p { margin-top: .35rem; }
+
+.xj-preview-story ul {
+  display: flex;
+  gap: .4rem;
+  flex-wrap: wrap;
+}
+
+.xj-preview-story li {
+  border-radius: 6px;
+  background: #2b273c;
+  color: #ebe1ff;
+  padding: .12rem .5rem;
+}
+
+.xj-preview-story-empty { margin-top: .7rem; color: #c6bfd7; font-size: .86rem; }

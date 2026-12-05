@@ -26,6 +26,16 @@ class _SceneBuilder:
     paragraphs: list[ScriptParagraph]
 
 
+def scene_heading_offsets(content: str) -> list[int]:
+    starts: list[int] = []
+    offset = 0
+    for line in content.splitlines(keepends=True):
+        if scene_heading(line.strip()):
+            starts.append(offset)
+        offset += len(line)
+    return starts
+
+
 def parse_script(content: str, *, version_number: int, change_summary: str) -> ScriptVersion:
     scenes: list[_SceneBuilder] = []
     mappings: list[SourceMapping] = []

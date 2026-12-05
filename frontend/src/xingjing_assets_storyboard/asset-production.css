@@ -96,6 +96,9 @@
   display: grid;
   gap: 14px;
 }
+.xj-recipe-selected-assets { border: 1px solid var(--lib-line); border-radius: .6rem; padding: .65rem .85rem; }
+.xj-recipe-selected-assets summary { cursor: pointer; color: var(--lib-accent); }
+.xj-recipe-selected-assets ul { display: grid; gap: .2rem .75rem; grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr)); margin-top: .5rem; padding-inline-start: 1.1rem; }
 .xj-recipe-direction {
   background: #1e1d29;
   border-radius: 8px;

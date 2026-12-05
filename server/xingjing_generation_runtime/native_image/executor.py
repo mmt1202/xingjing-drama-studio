@@ -15,7 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from lib.image_backends.base import ImageCapability, ImageGenerationRequest, ReferenceImage
 from server.xingjing_generation import GenerationRequest, GenerationTask, TaskStatus
 from server.xingjing_generation.contracts import Failure
+from server.xingjing_generation.creative_trace import CreativeTrace, TraceSetting
 from server.xingjing_generation.lifecycle import fail_task
+from server.xingjing_generation.shot_operations import ShotMediaOperation, shot_model_prompt
 from server.xingjing_generation_persistence import (
     CostEvidence,
     GeneratedAsset,
@@ -36,23 +38,8 @@ if TYPE_CHECKING:
     from ..artifact_storage import LocalGenerationArtifactStore
 
 _CAPABILITIES = {"image_generation", "image_edit", "reference_fusion", "character_turnaround", "character_expressions"}
-_PARAMETERS = {
-    "aspect_ratio",
-    "image_size",
-    "negative_prompt",
-    "storyboard_id",
-    "storyboard_version",
-    "shot_id",
-    "prompt_template_id",
-    "prompt_model_adapter_version",
-    "duration_ms",
-    "asset_id",
-    "source_version_id",
-    "source_content_sha256",
-    "asset_operation",
-    "cover_plan_id",
-    "retry_of_task_id",
-}
+_PARAMETERS = {"aspect_ratio", "image_size", "negative_prompt"}
+_EXECUTION_LEASE = timedelta(minutes=30)
 
 
 def _now() -> datetime:
@@ -119,12 +106,7 @@ class NativeImageExecutor:
             raise NativeImageConfigurationError("GENERATION_NATIVE_MODEL_UNSUPPORTED")
         if route.successful_output_minor is None or not 0 <= route.successful_output_minor <= route.estimated_minor:
             raise NativeImageConfigurationError("GENERATION_NATIVE_SUCCESS_PRICE_REQUIRED")
-        parameters = set(request.parameters)
-        if request.capability in {"character_turnaround", "character_expressions"}:
-            parameters.discard("items")  # The requested views are already included in the asset prompt.
-        if request.capability == "character_turnaround":
-            parameters.discard("direction")  # Drawing notes are recorded with the sheet and included in its prompt.
-        if parameters - _PARAMETERS:
+        if request.provider_parameters().keys() - _PARAMETERS:
             raise NativeImageConfigurationError("GENERATION_NATIVE_PARAMETERS_UNSUPPORTED")
         validate_input_media(request)
         if len(request.resolved_input_assets) > 16:
@@ -246,10 +228,20 @@ class NativeImageExecutor:
         negative = request.parameters.get("negative_prompt")
         if negative is not None and not isinstance(negative, str):
             raise NativeImageConfigurationError("GENERATION_NATIVE_PARAMETERS_UNSUPPORTED")
-        prompt = request.prompt + (f"\nAvoid: {negative}" if negative else "")
+        prompt = shot_model_prompt(request) + (f"\nAvoid: {negative}" if negative else "")
         return ImageGenerationRequest(
             prompt=prompt, output_path=output, reference_images=refs, aspect_ratio=ratio, image_size=size
         )
+
+    def describe_creative_trace(self, request: GenerationRequest, trace: CreativeTrace) -> CreativeTrace:
+        from lib.image_backends.openai import _resolve_openai_params
+
+        image = self.image_request(request, self.root / "preview.png", [])
+        settings: dict[str, TraceSetting] = {"aspect_ratio": image.aspect_ratio}
+        settings.update(_resolve_openai_params(image.image_size, image.aspect_ratio))
+        if not (request.input_asset_ids or request.input_asset_references or request.resolved_input_assets):
+            settings["candidate_count"] = 1
+        return {**trace, "stage": "adapter", "effectivePrompt": image.prompt, "settings": settings}
 
     async def state(self, workspace: str, project: str, task: str) -> dict[str, object] | None:
         async with self.sessions() as session:
@@ -317,6 +309,7 @@ class NativeImageExecutor:
             ModelRouteReservationRow,
         )
 
+        now = _now()
         async with self.sessions() as session:
             terminal = await session.scalar(
                 select(NativeImageExecutionRow)
@@ -329,6 +322,28 @@ class NativeImageExecutor:
                 )
                 .limit(1)
             )
+            stale_uncertain = None
+            if terminal is None:
+                stale_uncertain = await session.scalar(
+                    select(NativeImageExecutionRow)
+                    .join(
+                        ModelRouteReservationRow,
+                        and_(
+                            ModelRouteReservationRow.release_key == NativeImageExecutionRow.execution_id,
+                            ModelRouteReservationRow.registry_key == NativeImageExecutionRow.registry_key,
+                        ),
+                    )
+                    .where(
+                        NativeImageExecutionRow.status == "unknown",
+                        NativeImageExecutionRow.updated_at <= now - _EXECUTION_LEASE,
+                        or_(NativeImageExecutionRow.lease_until.is_(None), NativeImageExecutionRow.lease_until <= now),
+                        ModelRouteReservationRow.kind == "native_image",
+                        ModelRouteReservationRow.released_at.is_(None),
+                        ModelRouteReservationRow.capacity_reserved.is_(True),
+                    )
+                    .order_by(NativeImageExecutionRow.updated_at)
+                    .limit(1)
+                )
         if terminal is not None:
             await self.routes.release_once(
                 registry_key=terminal.registry_key,
@@ -336,7 +351,12 @@ class NativeImageExecutor:
                 succeeded=terminal.status != "failed",
             )
             return True
-        now, token = _now(), str(uuid4())
+        if stale_uncertain is not None:
+            await self.routes.release_native_image_capacity(
+                registry_key=stale_uncertain.registry_key, release_key=stale_uncertain.execution_id
+            )
+            return True
+        token = str(uuid4())
         async with self.sessions.begin() as session:
             # Skip waiting jobs whose model is full so other models and completed results can move forward.
             waiting_for_slot = (
@@ -408,7 +428,7 @@ class NativeImageExecutor:
                 .values(
                     status="result_ready" if previous == "result_ready" else "preparing",
                     claim_token=token,
-                    lease_until=now + timedelta(minutes=30),
+                    lease_until=now + _EXECUTION_LEASE,
                     updated_at=now,
                 )
             )
@@ -511,6 +531,15 @@ class NativeImageExecutor:
                 await asyncio.to_thread(path.write_bytes, content)
                 refs.append(ReferenceImage(str(path), f"input-{index + 1}"))
             image_request = self.image_request(task.request, work / "output.png", refs)
+            operation = task.request.parameters.get("shot_operation")
+            if isinstance(operation, dict) and operation.get("kind") == "region":
+                from .region import prepare_mask
+
+                edit = ShotMediaOperation.model_validate(operation)
+                assert edit.rectangle is not None
+                parent, mask = await asyncio.to_thread(prepare_mask, Path(refs[0].path), edit.rectangle, work)
+                image_request.reference_images[0] = ReferenceImage(str(parent), refs[0].label)
+                image_request.edit_mask = mask
             async with self.sessions.begin() as session:
                 stored = await session.get(
                     TaskRow, (row.workspace_id, row.project_id, row.task_id), with_for_update=True
@@ -629,6 +658,11 @@ class NativeImageExecutor:
                 image.verify()
 
         await asyncio.to_thread(check_image)
+        operation = task.request.parameters.get("shot_operation")
+        if isinstance(operation, dict) and operation.get("kind") == "region":
+            from .region import composite_region
+
+            source = await asyncio.to_thread(composite_region, self.root / row.execution_id, source)
         asset_id = f"native-{row.execution_id}"
         stored = await self.store.import_project_file(
             project_root=self.root / row.execution_id,

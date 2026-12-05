@@ -2,6 +2,18 @@ import i18n from "@/i18n";
 import { useTranslation } from "react-i18next";
 
 const zh = {
+  quoteChanged: "报价已更新。请核对当前费用后重新提交。",
+  inputScope: "从哪里选参考素材", episodeInputs: "第 {{number}} 集素材库", projectInputs: "全剧素材库",
+  referenceEpisodeHelp: "从素材库选择角色或场景的参考图，再描述这个镜头里要发生什么。",
+  generationModes: "生成方式", modeImage: "图片生成", modeTextVideo: "文生视频", modeImageVideo: "图生视频", modeFrames: "首尾帧视频", modeReferenceVideo: "参考图生视频",
+  videoSettings: "\u89c6\u9891\u8bbe\u7f6e",
+  videoDuration: "\u89c6\u9891\u65f6\u957f",
+  videoSeconds: "{{count}} \u79d2",
+  videoResolution: "\u753b\u8d28",
+  videoRatio: "\u753b\u9762\u6bd4\u4f8b",
+  videoFrameRatio: "\u753b\u9762\u6bd4\u4f8b\u8ddf\u968f\u8f93\u5165\u7684\u9996\u5e27\u56fe\u7247\u3002",
+  videoAudio: "\u751f\u6210\u914d\u5957\u58f0\u97f3",
+
   askOwner: "工作区可用余额不足，请联系负责账单的成员补充算力后再试。",
   topUpLink: "查看余额与充值",
   balanceLink: "查看算力余额",
@@ -52,6 +64,13 @@ const zh = {
 };
 type Copy = Record<keyof typeof zh, string>;
 const en: Copy = {
+  quoteChanged: "The quote has changed. Review the current cost before submitting again.",
+  inputScope: "Reference library", episodeInputs: "Episode {{number}} library", projectInputs: "Whole project library",
+  referenceEpisodeHelp: "Choose character or setting images from the library, then describe what happens in this shot.",
+  generationModes: "Generation mode", modeImage: "Images", modeTextVideo: "Text to video", modeImageVideo: "Image to video", modeFrames: "First and last frames", modeReferenceVideo: "Reference images to video",
+  videoSettings: "Video settings", videoDuration: "Duration", videoSeconds: "{{count}} s",
+  videoResolution: "Resolution", videoRatio: "Aspect ratio",
+  videoFrameRatio: "The aspect ratio follows the first frame image.", videoAudio: "Generate accompanying audio",
   askOwner: "The workspace balance is too low. Ask a billing manager to add funds before trying again.",
   topUpLink: "Balance and top-up",
   balanceLink: "View balance",
@@ -101,6 +120,13 @@ const en: Copy = {
   estimate: "Estimated amount reserved: {{currency}} {{amount}}. See the task bill for the final charge.", changedModel: "Estimates for a manually selected model are checked by the server at submission.",
 };
 const vi: Copy = {
+  quoteChanged: "Báo giá đã thay đổi. Hãy kiểm tra chi phí hiện tại trước khi gửi lại.",
+  inputScope: "Thư viện tham khảo", episodeInputs: "Thư viện tập {{number}}", projectInputs: "Thư viện toàn dự án",
+  referenceEpisodeHelp: "Chọn ảnh nhân vật hoặc bối cảnh trong thư viện, rồi mô tả diễn biến của cảnh quay.",
+  generationModes: "Cách tạo", modeImage: "Tạo ảnh", modeTextVideo: "Văn bản thành video", modeImageVideo: "Ảnh thành video", modeFrames: "Khung đầu và cuối", modeReferenceVideo: "Ảnh tham chiếu thành video",
+  videoSettings: "Cài đặt video", videoDuration: "Thời lượng", videoSeconds: "{{count}} giây",
+  videoResolution: "Độ phân giải", videoRatio: "Tỷ lệ khung hình",
+  videoFrameRatio: "Tỷ lệ khung hình theo ảnh đầu vào.", videoAudio: "Tạo âm thanh đi kèm",
   askOwner: "Số dư không đủ. Hãy nhờ người phụ trách thanh toán nạp thêm rồi thử lại.",
   topUpLink: "Số dư và nạp tiền",
   balanceLink: "Xem số dư",

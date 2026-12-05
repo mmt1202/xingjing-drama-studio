@@ -1,6 +1,13 @@
 MESSAGES = {
+    "ai_draft_output_limit": "Mô hình đã đạt giới hạn đầu ra khi bản nháp còn dang dở. Hãy thu hẹp phần cần soạn hoặc giảm mức suy luận rồi soạn lại.",
+    "ai_draft_timeout": "Đã hết thời gian chờ mô hình phản hồi và lượt soạn đã kết thúc. Bạn có thể soạn lại.",
+    "asset_joint_speech_use_characters": "Với lời thoại chung, hãy dùng tạo hình riêng của từng nhân vật trong cảnh quay.",
+    "asset_generation_preview_changed": "Đầu vào sản xuất đã thay đổi. Hãy xem lại chỉ dẫn và ảnh tham chiếu trước khi gửi.",
+    "asset_profile_vision_required": "Mô hình viết hồ sơ không đọc được ảnh. Hãy chọn mô hình hỗ trợ ảnh hoặc gỡ tệp đính kèm trước khi soạn.",
+    "asset_profile_reference_unavailable": "Không đọc được tệp đính kèm. Hãy gỡ tệp đó hoặc thêm lại ảnh, video.",
     "asset_profile_input_invalid": "Nội dung quá dài hoặc không hợp lệ. Hãy rút gọn rồi thử lại.",
     "asset_profile_in_progress": "Bản gợi ý đang được tạo. Hãy kiểm tra lại sau.",
+    "asset_profile_not_recoverable": "Chưa có phản hồi hoàn chỉnh để khôi phục cho bản nháp này. Bạn có thể yêu cầu bản nháp mới.",
     "asset_profile_unavailable": "Chưa thể tạo bản gợi ý. Bạn có thể tiếp tục chỉnh sửa hoặc thử lại sau.",
     "asset_not_found": "Tài nguyên '{name}' không tồn tại",
     "asset_already_exists": "Đã tồn tại tài nguyên cùng loại có tên '{name}'",

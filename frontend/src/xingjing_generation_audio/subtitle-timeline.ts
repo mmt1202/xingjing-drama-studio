@@ -1,4 +1,4 @@
-import type { AssetsStoryboardPort, WorkspaceProjectScope } from "@/xingjing_assets_storyboard/contracts";
+import type { AssetsStoryboardPort, ShotItem, WorkspaceProjectScope } from "@/xingjing_assets_storyboard/contracts";
 import type { SubtitleLine } from "./contracts";
 
 export interface CaptionRow {
@@ -7,6 +7,7 @@ export interface CaptionRow {
   end: string;
   text: string;
   sourceLineId?: string;
+  source?: SubtitleLine["source"];
 }
 
 export function editLine(line: SubtitleLine): CaptionRow {
@@ -16,6 +17,7 @@ export function editLine(line: SubtitleLine): CaptionRow {
     end: String(line.endMs / 1000),
     text: line.text,
     sourceLineId: line.sourceLineId,
+    source: line.source,
   };
 }
 
@@ -47,18 +49,20 @@ export function readLines(rows: CaptionRow[]) {
       endMs,
       text: row.text.trim(),
       ...(row.sourceLineId && { sourceLineId: row.sourceLineId }),
+      ...(row.source && { source: row.source }),
     });
   }
   return { lines, issue: undefined } as const;
 }
 
-export async function readShotCaptions(
+export async function readEpisodeShots(
   api: Pick<AssetsStoryboardPort, "listShots">,
   scope: WorkspaceProjectScope,
   signal: AbortSignal,
+  storyboardId?: string,
 ) {
   if (!scope.episodeId) throw new Error("episodeRequired");
-  const query = { browseStoryboard: true, pageSize: 100 };
+  const query = { browseStoryboard: true, pageSize: 100, ...(storyboardId ? { storyboardId } : {}) };
   const first = await api.listShots(scope, query, signal);
   const board = first.shotList?.boardId;
   const shots = [...first.items];
@@ -77,8 +81,6 @@ export async function readShotCaptions(
     shots.push(...next.items);
     token = next.nextToken;
   }
-  const rows: CaptionRow[] = [];
-  let elapsed = 0;
   for (const shot of shots) {
     if (
       shot.episodeId !== scope.episodeId ||
@@ -87,20 +89,34 @@ export async function readShotCaptions(
       shot.durationMs < 1
     )
       throw new Error("sourceChanged");
-    const text = shot.dialogue?.trim();
-    if (text)
-      rows.push(
-        editLine({
-          id: crypto.randomUUID(),
-          startMs: elapsed,
-          endMs: elapsed + shot.durationMs,
-          text,
-          sourceLineId: shot.id,
-        }),
-      );
+  }
+  return shots;
+}
+
+export function captionsForShots(shots: readonly ShotItem[]) {
+  const rows: CaptionRow[] = [];
+  let elapsed = 0;
+  for (const shot of shots) {
+    const dialogue = shot.dialogue?.trim() ?? "";
+    let lines = dialogue.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    if (lines.length > shot.durationMs) lines = [dialogue];
+    lines.forEach((text, index) => {
+      const anchors = shot.sourceAnchors?.filter(item => item.kind !== "action" && item.text.trim() === text);
+      rows.push(editLine({
+        id: crypto.randomUUID(), sourceLineId: shot.id, text,
+        startMs: elapsed + Math.floor(shot.durationMs * index / lines.length),
+        endMs: elapsed + Math.floor(shot.durationMs * (index + 1) / lines.length),
+        source: { shotId: shot.id, shotNo: shot.shotNo, storyboardId: shot.storyboardId, line: index + 1,
+          scriptVersionId: shot.sourceContext?.scriptVersionId, anchor: shot.sourceContext?.scriptVersionId && anchors?.length === 1 ? anchors[0] : undefined },
+      }));
+    });
     elapsed += shot.durationMs;
   }
   return { rows, durationMs: elapsed };
+}
+
+export async function readShotCaptions(api: Pick<AssetsStoryboardPort, "listShots">, scope: WorkspaceProjectScope, signal: AbortSignal) {
+  return captionsForShots(await readEpisodeShots(api, scope, signal));
 }
 
 export function downloadSrt(lines: SubtitleLine[], title: string) {

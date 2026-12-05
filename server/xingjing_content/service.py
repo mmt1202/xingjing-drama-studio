@@ -13,6 +13,7 @@ from .models import (
     DirectorProfile,
     DirectorVersion,
     ScriptDocument,
+    ScriptVersion,
     SourceDocument,
     director_profile_digest,
 )
@@ -23,6 +24,49 @@ from .repository import FileContentRepository
 
 class ContentConflict(RuntimeError):
     pass
+
+
+def replace_script_passage(
+    version: ScriptVersion,
+    *,
+    version_number: int,
+    original: str,
+    replacement: str,
+    paragraph_id: str | None = None,
+) -> ScriptVersion:
+    if not original.strip() or len(original) > 20_000 or len(replacement) > 20_000:
+        raise ValueError("SCRIPT_PASSAGE_TEXT_INVALID")
+    content = version.source_content
+    begin, end = 0, len(content)
+    if paragraph_id is not None:
+        mapping = next((item for item in version.source_mappings if item.target_id == paragraph_id), None)
+        if mapping is None:
+            raise ValueError("SCRIPT_PASSAGE_NOT_FOUND")
+        begin, end = mapping.source_start, mapping.source_end
+    offset = content.find(original, begin, end)
+    if offset < 0:
+        raise ValueError("SCRIPT_PASSAGE_NOT_FOUND")
+    if content.find(original, offset + 1, end) >= 0:
+        raise ContentConflict("SCRIPT_PASSAGE_AMBIGUOUS")
+    if original == replacement:
+        return version
+    revised = parse_script(
+        content[:offset] + replacement + content[offset + len(original) :],
+        version_number=version_number,
+        change_summary="creative.replace_passage",
+    )
+    original_paragraphs = {paragraph for scene in version.scenes for paragraph in scene.paragraphs}
+    unchanged = {
+        paragraph.paragraph_id
+        for scene in revised.scenes
+        for paragraph in scene.paragraphs
+        if paragraph in original_paragraphs
+    }
+    unchanged.update(scene.scene_id for scene in revised.scenes if scene in version.scenes)
+    return replace(
+        revised,
+        source_attributions=tuple(item for item in version.source_attributions if item.target_id in unchanged),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +189,48 @@ class ContentService:
 
         return self._transact(command.workspace_id, command.idempotency_key, fingerprint, revise)
 
+    def replace_passage(
+        self,
+        *,
+        workspace_id: str,
+        script_id: str,
+        expected_revision: int,
+        idempotency_key: str,
+        original: str,
+        replacement: str,
+        paragraph_id: str | None = None,
+    ) -> ScriptDocument:
+        fingerprint = _fingerprint(
+            ("replace_passage", workspace_id, script_id, expected_revision, original, replacement, paragraph_id)
+        )
+
+        def revise(scripts: dict[str, ScriptDocument]) -> tuple[dict[str, ScriptDocument], ScriptDocument]:
+            script = _owned_script(scripts, script_id, workspace_id)
+            if script.revision != expected_revision:
+                raise ContentConflict("VERSION_CONFLICT")
+            if script.locked_version_number is not None:
+                raise ValueError("SCRIPT_FROZEN")
+            version = script.current_version
+            revised_version = replace_script_passage(
+                version,
+                version_number=version.number + 1,
+                original=original,
+                replacement=replacement,
+                paragraph_id=paragraph_id,
+            )
+            if revised_version is version:
+                return scripts, script
+            revised = replace(
+                script,
+                revision=script.revision + 1,
+                versions=(*script.versions, revised_version),
+                director_profile=DirectorProfile(),
+            )
+            scripts[script_id] = revised
+            return scripts, revised
+
+        return self._transact(workspace_id, idempotency_key, fingerprint, revise)
+
     def set_director_profile(self, command: SetDirectorProfileCommand) -> ScriptDocument:
         # Actor/origin are trusted evidence; retain existing command fingerprints.
         request = asdict(command)
@@ -159,16 +245,7 @@ class ContentService:
             _validate_director_profile(command.profile)
             if command.origin not in {"manual", "ai"} or not command.actor_id.strip():
                 raise ValueError("INVALID_DIRECTOR_PROFILE")
-            candidate = DirectorVersion(
-                str(uuid.uuid4()),
-                len(script.director_versions) + 1,
-                f"{script.script_id}@{script.current_version.number}",
-                hashlib.sha256(script.current_version.source_content.encode()).hexdigest(),
-                command.profile,
-                command.origin,
-                command.actor_id,
-                datetime.now(UTC).isoformat(),
-            )
+            candidate = _director_candidate(script, command)
             directed = replace(
                 script,
                 revision=script.revision + 1,
@@ -205,17 +282,7 @@ class ContentService:
                 raise ValueError("INVALID_DIRECTOR_PROFILE")
             if script.confirmed_director is not None:
                 return scripts, script
-            confirmation = DirectorConfirmation(
-                str(uuid.uuid4()),
-                candidate.id,
-                candidate.number,
-                candidate.script_version_id,
-                candidate.script_content_digest,
-                director_profile_digest(candidate.profile),
-                command.actor_id,
-                datetime.now(UTC).isoformat(),
-                command.note.strip(),
-            )
+            confirmation = _director_confirmation(candidate, command.actor_id, command.note)
             directed = replace(
                 script,
                 revision=script.revision + 1,
@@ -225,6 +292,42 @@ class ContentService:
             return scripts, directed
 
         return self._transact(command.workspace_id, command.idempotency_key, fingerprint, confirm)
+
+    def confirm_production_script(self, command: SetDirectorProfileCommand) -> ScriptDocument:
+        """Adopt the text and the displayed direction as one immutable production decision."""
+        fingerprint = _fingerprint(("confirmProduction", asdict(command)))
+
+        def adopt(scripts: dict[str, ScriptDocument]) -> tuple[dict[str, ScriptDocument], ScriptDocument]:
+            script = _owned_script(scripts, command.script_id, command.workspace_id)
+            if script.revision != command.expected_revision:
+                raise ContentConflict("VERSION_CONFLICT")
+            if script.current_version.validation_errors:
+                raise ValueError("SCRIPT_VALIDATION_FAILED")
+            _validate_director_profile(command.profile, complete=True)
+            if not command.actor_id.strip() or command.origin != "manual":
+                raise ValueError("INVALID_DIRECTOR_PROFILE")
+            candidate = script.director_candidate
+            candidates = script.director_versions
+            if candidate is None or candidate.profile != command.profile or script.director_state == "stale":
+                candidate = _director_candidate(script, command)
+                candidates = (*candidates, candidate)
+            elif script.confirmed_director is not None:
+                return scripts, script
+            confirmed = replace(
+                script,
+                revision=script.revision + 1,
+                locked_version_number=script.current_version.number,
+                director_profile=candidate.profile,
+                director_versions=candidates,
+                director_confirmations=(
+                    *script.director_confirmations,
+                    _director_confirmation(candidate, command.actor_id),
+                ),
+            )
+            scripts[script.script_id] = confirmed
+            return scripts, confirmed
+
+        return self._transact(command.workspace_id, command.idempotency_key, fingerprint, adopt)
 
     def restore_script_version(
         self,
@@ -418,6 +521,33 @@ def _owned_script(scripts: dict[str, ScriptDocument], script_id: str, workspace_
     if script is None or script.workspace_id != workspace_id:
         raise KeyError("SCRIPT_NOT_FOUND")
     return script
+
+
+def _director_candidate(script: ScriptDocument, command: SetDirectorProfileCommand) -> DirectorVersion:
+    return DirectorVersion(
+        str(uuid.uuid4()),
+        len(script.director_versions) + 1,
+        f"{script.script_id}@{script.current_version.number}",
+        hashlib.sha256(script.current_version.source_content.encode()).hexdigest(),
+        command.profile,
+        command.origin,
+        command.actor_id,
+        datetime.now(UTC).isoformat(),
+    )
+
+
+def _director_confirmation(candidate: DirectorVersion, actor_id: str, note: str = "") -> DirectorConfirmation:
+    return DirectorConfirmation(
+        str(uuid.uuid4()),
+        candidate.id,
+        candidate.number,
+        candidate.script_version_id,
+        candidate.script_content_digest,
+        director_profile_digest(candidate.profile),
+        actor_id,
+        datetime.now(UTC).isoformat(),
+        note.strip(),
+    )
 
 
 def _validate_director_profile(profile: DirectorProfile, *, complete: bool = False) -> None:

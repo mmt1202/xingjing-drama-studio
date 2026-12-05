@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.routing import APIRoute
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -159,16 +159,25 @@ def create_editing_router(dependencies: EditingDependencies | None = None) -> AP
     async def list_timeline_sources(
         project_id: str,
         request: Request,
+        offset: int = 0,
+        limit: int = 100,
         resolved: EditingDependencies = Depends(dependency_provider),
     ) -> list[TimelineSourceSummary]:
         try:
             await resolved.authorize_project(request, project_id)
             context = await resolved.access_context(request)
-            sources = await resolved.timeline_service.list_source_versions(context, project_id=project_id)
+            if offset < 0 or not 1 <= limit <= 100:
+                raise HTTPException(status_code=422, detail={"code": "INVALID_PAGE"})
+            sources = await resolved.timeline_service.list_source_versions(
+                context, project_id=project_id, offset=offset, limit=limit
+            )
             return [
                 TimelineSourceSummary(
                     asset_id=source.asset_id,
                     title=source.title,
+                    episode_number=source.episode_number,
+                    episode_start_ms=source.episode_start_ms,
+                    shot_id=source.shot_id,
                     version_id=source.version_id,
                     duration_ms=source.duration_ms,
                     content_sha256=source.content_sha256,
@@ -316,6 +325,26 @@ def create_editing_router(dependencies: EditingDependencies | None = None) -> AP
         except EditingError as error:
             raise _http_error(error) from error
 
+    @router.get("/projects/{project_id}/timelines/{timeline_id}/render-quote")
+    async def read_render_quote(
+        project_id: str,
+        timeline_id: str,
+        request: Request,
+        resolved: EditingDependencies = Depends(dependency_provider),
+    ) -> dict[str, str | int]:
+        try:
+            await resolved.authorize_project(request, project_id)
+            context = await resolved.access_context(request)
+            if Permission.FINAL_MANAGE not in context.permissions:
+                raise PermissionDenied()
+            preview = await resolved.timeline_service.get_preview(
+                context, project_id=project_id, timeline_id=timeline_id
+            )
+            currency, amount = resolved.require_render_service().quote(preview.duration_ms, 1920, 1080)
+            return {"currency": currency, "estimatedMinor": amount, "version": preview.timeline_version_id}
+        except EditingError as error:
+            raise _http_error(error) from error
+
     @router.post(
         "/projects/{project_id}/render-tasks",
         response_model=RenderTask,
@@ -452,6 +481,25 @@ def create_editing_router(dependencies: EditingDependencies | None = None) -> AP
             return version
         except EditingError as error:
             raise _http_error(error) from error
+
+    @router.get("/projects/{project_id}/final-video-versions/{version_id}/preview", response_class=FileResponse)
+    async def preview_final_video(
+        project_id: str,
+        version_id: str,
+        request: Request,
+        episode_id: str,
+        resolved: EditingDependencies = Depends(dependency_provider),
+    ) -> FileResponse:
+        version = await read_final_video_version(project_id, version_id, request, resolved)
+        if version.preview.episode_id != episode_id:
+            raise HTTPException(status_code=404, detail={"code": "FINAL_VIDEO_VERSION_NOT_FOUND"})
+        if resolved.review_copy is None:
+            raise HTTPException(status_code=503, detail={"code": "FINAL_PREVIEW_UNAVAILABLE"})
+        try:
+            path = await resolved.review_copy(version)
+        except ObjectStorageError as error:
+            raise HTTPException(status_code=503, detail={"code": "FINAL_PREVIEW_UNAVAILABLE"}) from error
+        return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, no-store"})
 
     @router.get(
         "/projects/{project_id}/final-videos/{final_video_id}/selection",

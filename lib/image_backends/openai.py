@@ -182,6 +182,8 @@ class OpenAIImageBackend:
                 "image": image_files,
                 "prompt": request.prompt,
             }
+            if request.edit_mask:
+                edit_kwargs["mask"] = stack.enter_context(request.edit_mask.open("rb"))
             edit_kwargs.update(_resolve_openai_params(request.image_size, request.aspect_ratio))
             logger.info(
                 "调用 %s 图片 SDK (I2I) kwargs=%s",

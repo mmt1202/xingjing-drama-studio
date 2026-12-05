@@ -120,10 +120,18 @@ class ModelRouteAdmission:
         if kind == "native_image" and has_slot:
             waiting = await session.scalar(
                 select(ModelRouteReservationRow.release_key)
+                .join(
+                    TaskRow,
+                    (TaskRow.workspace_id == ModelRouteReservationRow.workspace_id)
+                    & (TaskRow.project_id == ModelRouteReservationRow.project_id)
+                    & (TaskRow.task_id == ModelRouteReservationRow.task_id),
+                )
                 .where(
                     ModelRouteReservationRow.registry_key == model.registry_key,
+                    ModelRouteReservationRow.kind == "native_image",
                     ModelRouteReservationRow.capacity_reserved.is_(False),
                     ModelRouteReservationRow.released_at.is_(None),
+                    TaskRow.status == TaskStatus.QUEUED.value,
                 )
                 .limit(1)
             )

@@ -1,16 +1,16 @@
 import { useState } from "react";
 import { useScriptExperienceTranslation } from "./script-experience-i18n";
-import { scriptButton, type ScriptFrameContext } from "./script-workflow";
+import { scriptButton, type useScriptAiAction } from "./script-workflow";
 
-export function AiReadinessNotice({ frame }: { frame: ScriptFrameContext }) {
+export function AiReadinessNotice({ action }: { action: ReturnType<typeof useScriptAiAction> }) {
   const { t } = useScriptExperienceTranslation();
-  const status = frame.readinessChecking ? "checking" : frame.readinessError || !frame.aiReadiness || frame.aiReadiness.status === "temporarily_unavailable" ? "temporarilyUnavailable" : frame.aiReadiness.ready ? "ready" : "unavailable";
-  return <section className="mt-4 rounded-xl border border-white/10 p-4" aria-label={t("readiness")} aria-busy={frame.readinessChecking}>
+  const status = action.readinessChecking ? "checking" : action.readinessError || !action.aiReadiness || action.aiReadiness.status === "temporarily_unavailable" ? "temporarilyUnavailable" : action.aiReadiness.ready ? "ready" : "unavailable";
+  return <section className="mt-4 rounded-xl border border-white/10 p-4" aria-label={t("readiness")} aria-busy={action.readinessChecking}>
     <h3 className="text-xs text-slate-400">{t("readiness")}</h3>
-    <p role="status" className={"mt-2 text-sm " + (frame.aiReady ? "text-emerald-300" : "text-amber-200")}>{t(status)}</p>
-    {!frame.aiReady && !frame.readinessChecking ? <p className="mt-2 text-xs leading-6 text-slate-400">{t("unavailableHelp")}</p> : null}
+    <p role="status" className={"mt-2 text-sm " + (action.aiReady ? "text-emerald-300" : "text-amber-200")}>{t(status)}</p>
+    {!action.aiReady && !action.readinessChecking ? <p className="mt-2 text-xs leading-6 text-slate-400">{t("unavailableHelp")}</p> : null}
     <p className="mt-2 text-xs leading-6 text-slate-500">{t("readinessHelp")}</p>
-    <button type="button" className={scriptButton + " mt-3"} disabled={frame.readinessChecking} onClick={frame.recheckReadiness}>{t("recheck")}</button>
+    <button type="button" className={scriptButton + " mt-3"} disabled={action.readinessChecking} onClick={action.recheckReadiness}>{t("recheck")}</button>
   </section>;
 }
 

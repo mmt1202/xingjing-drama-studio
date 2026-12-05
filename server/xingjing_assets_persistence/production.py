@@ -98,11 +98,21 @@ class AssetProductionOrders:
         style: str,
         locale: str,
         redraw: bool = False,
+        *,
+        step_options: dict[str, dict[str, Any]] | None = None,
+        step_quotes: dict[str, tuple[str, int, int | None]] | None = None,
     ) -> dict[str, int]:
         now = datetime.now(UTC)
         parameters: list[Any] = [context.actor_id, sorted(sources.items()), steps, style, locale]
         if redraw:
             parameters.append("redraw")
+        selected = {
+            step: dict(sorted(values.items())) for step, values in sorted((step_options or {}).items()) if values
+        }
+        if selected:
+            parameters.append({"stepAiOptions": selected})
+        if step_quotes:
+            parameters.append({"stepQuotes": sorted(step_quotes.items())})
         fingerprint = hashlib.sha256(json.dumps(parameters, ensure_ascii=False).encode()).hexdigest()
         with self.factory() as db, db.begin():
             # Serialize a new order with changes to the project direction and with receipt creation.
@@ -171,6 +181,8 @@ class AssetProductionOrders:
                     "redraw": redraw,
                     "locale": locale,
                     "source": asset.current_version_id,
+                    **({"stepAiOptions": selected} if selected else {}),
+                    **({"stepQuotes": step_quotes} if step_quotes else {}),
                 }
                 db.add(
                     ProductionRow(
@@ -210,6 +222,7 @@ class AssetProductionOrders:
                 ProductionRow.asset_id,
                 ProductionRow.state,
                 ProductionRow.step,
+                ProductionRow.due_at,
                 ProductionRow.data["reason"].as_string().label("reason"),
                 rank.label("rank"),
             )
@@ -218,7 +231,17 @@ class AssetProductionOrders:
         )
         with self.factory() as db:
             return {
-                row.asset_id: {"state": row.state, "step": row.step, "reason": row.reason}
+                row.asset_id: {
+                    "state": row.state,
+                    "step": row.step,
+                    "reason": row.reason,
+                    # A terminal checkpoint sets due_at to the time the step ended.
+                    **(
+                        {"failedAt": row.due_at.replace(tzinfo=row.due_at.tzinfo or UTC).isoformat()}
+                        if row.state == "failed"
+                        else {}
+                    ),
+                }
                 for row in db.execute(select(query).where(query.c.rank == 1))
             }
 

@@ -6,9 +6,16 @@ from datetime import UTC, datetime
 from server.xingjing_storyboard.models import QualitySeverity, Shot, Storyboard
 
 
-def project_shot(storyboard: Storyboard, shot: Shot, names: Mapping[str, str] | None = None) -> dict[str, object]:
+def project_shot(
+    storyboard: Storyboard,
+    shot: Shot,
+    names: Mapping[str, str] | None = None,
+    *,
+    include_script: bool = False,
+    include_history: bool = True,
+) -> dict[str, object]:
     versions: list[dict[str, object]] = []
-    for version in storyboard.versions:
+    for version in storyboard.versions if include_history else ():
         versioned_shot = next((item for item in version.shots if item.shot_id == shot.shot_id), None)
         if versioned_shot is None:
             continue
@@ -27,6 +34,14 @@ def project_shot(storyboard: Storyboard, shot: Shot, names: Mapping[str, str] | 
         )
 
     candidate_ids = list(dict.fromkeys(replacement.new_media_id for replacement in shot.replacements))
+    candidate_media = {item.new_media_id: item.media_type for item in shot.replacements if item.media_type}
+    # A keyframe and a video can both be in use. Older selections record their type on the original adoption.
+    selected_by_type = {
+        candidate_media[item.new_media_id]: item.new_media_id
+        for item in shot.replacements
+        if item.new_media_id in candidate_media
+    }
+    selected_ids = set(selected_by_type.values()) if shot.selected_media_id else set()
     generated_candidate_ids = {
         replacement.new_media_id
         for replacement in shot.replacements
@@ -38,7 +53,8 @@ def project_shot(storyboard: Storyboard, shot: Shot, names: Mapping[str, str] | 
         {
             "id": candidate_id,
             "version": index,
-            "selected": candidate_id == shot.selected_media_id,
+            "selected": candidate_id == shot.selected_media_id or candidate_id in selected_ids,
+            **({"mediaType": candidate_media[candidate_id]} if candidate_id in candidate_media else {}),
             "status": shot.generation_status.value,
             **(
                 {
@@ -69,6 +85,30 @@ def project_shot(storyboard: Storyboard, shot: Shot, names: Mapping[str, str] | 
         "storyboardId": storyboard.storyboard_id,
         "episodeId": storyboard.episode_id,
         **(
+            {"referenceClips": [clip.model_dump(exclude={"ownerId"}) for clip in shot.reference_clips]}
+            if shot.reference_clips
+            else {}
+        ),
+        **(
+            {
+                "sourceAnchors": [
+                    {
+                        "sceneId": a.scene_id,
+                        "sceneTitle": a.scene_title,
+                        "paragraphId": a.paragraph_id,
+                        "kind": a.kind,
+                        "text": a.text,
+                        "start": a.start,
+                        "end": a.end,
+                        **({"heading": {"text": a.heading_text, "start": a.heading_start}} if a.heading_text else {}),
+                    }
+                    for a in shot.source_anchors
+                ]
+            }
+            if include_script and shot.source_anchors
+            else {}
+        ),
+        **(
             {
                 "sourceContext": {
                     "scriptVersionId": storyboard.source_context.script_version_id,
@@ -91,6 +131,15 @@ def project_shot(storyboard: Storyboard, shot: Shot, names: Mapping[str, str] | 
         "durationMs": shot.duration_ms,
         "dialogue": shot.dialogue,
         "prompt": shot.prompt,
+        **(
+            {
+                "productionDirections": shot.production_directions.model_dump(
+                    mode="json", exclude=set() if include_script else {"evidence"}
+                )
+            }
+            if shot.production_directions
+            else {}
+        ),
         "negativePrompt": shot.negative_prompt,
         "promptTemplateId": shot.prompt_template_id,
         "promptModelAdapterVersion": None,
@@ -110,6 +159,12 @@ def project_shot(storyboard: Storyboard, shot: Shot, names: Mapping[str, str] | 
             {
                 "generationSubmissionPending": shot.generation_submission.get("state") == "pending",
                 "generationPendingMediaType": shot.generation_submission.get("media_type"),
+                **(
+                    {"generationPendingReviewToken": shot.generation_submission["review_token"]}
+                    if shot.generation_submission.get("state") == "pending"
+                    and "review_token" in shot.generation_submission
+                    else {}
+                ),
             }
             if shot.generation_submission is not None
             else {}

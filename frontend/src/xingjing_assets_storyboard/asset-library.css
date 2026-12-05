@@ -233,7 +233,7 @@
 }
 .xj-lib-row {
   display: grid;
-  grid-template-columns: 44px minmax(150px, 1fr) minmax(100px, 0.25fr) 100px auto;
+  grid-template-columns: 64px minmax(150px, 1fr) minmax(100px, 0.25fr) 100px auto;
   gap: 13px;
   padding: 13px 20px;
   border-top: 1px solid #282b36;
@@ -270,7 +270,8 @@
   color: #a6c6f9;
   background: #202c3d;
 }
-.xj-lib-art img {
+.xj-lib-art > img,
+.xj-lib-adopted-art > button > img {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -668,7 +669,7 @@
 }
 @media (max-width: 1050px) {
   .xj-lib-row {
-    grid-template-columns: 40px minmax(140px, 1fr) 94px auto;
+    grid-template-columns: 52px minmax(140px, 1fr) 94px auto;
     gap: 10px;
   }
   .xj-lib-shots {
@@ -694,7 +695,7 @@
 }
 @media (max-width: 680px) {
   .xj-lib-row {
-    grid-template-columns: 34px minmax(0, 1fr) auto;
+    grid-template-columns: 46px minmax(0, 1fr) auto;
     gap: 6px 10px;
     padding: 12px;
   }
@@ -743,3 +744,66 @@
     padding: 14px;
   }
 }
+
+.xj-lib-adopted-art {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+}
+.xj-lib-adopted-art > button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  cursor: zoom-in;
+}
+.xj-lib-adopted-art .xj-lib-zoom {
+  position: absolute;
+  bottom: 3px;
+  right: 3px;
+  padding: 2px;
+  border-radius: 4px;
+  background: #15131dcc;
+  color: white;
+}
+.xj-lib-version { display: block; margin-top: 3px; font-size: .75rem; color: #cdb8fa; }
+.xj-selection-pages { font-size: .76rem; color: var(--lib-muted); }
+.xj-asset-paging { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 12px 20px; border-block: 1px solid var(--lib-line); font-variant-numeric: tabular-nums; }
+.xj-image-review .xj-asset-paging { padding-inline: 0; }
+.xj-asset-page-size { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; color: var(--lib-muted); font-size: .78rem; }
+.xj-asset-page-size label { display: inline-flex; align-items: center; gap: 8px; }
+.xj-asset-page-size select { min-height: 34px; padding: 5px 28px 5px 10px; border: 1px solid var(--lib-line); border-radius: 7px; background: #171b27; color: var(--lib-text); font: inherit; cursor: pointer; }
+.xj-asset-page-size select:focus-visible { outline: 2px solid var(--lib-accent); outline-offset: 3px; }
+.xj-asset-page-size select:disabled { cursor: not-allowed; opacity: .5; }
+.xj-asset-paging .xj-pagination { flex: 1 1 360px; width: auto; }
+.xj-asset-paging .xj-page-bar { border: 0; padding: 0; }
+.xj-asset-single-range { margin-inline-start: auto; color: var(--lib-muted); font-size: .78rem; }
+@media (max-width: 680px) { .xj-asset-paging { padding-inline: 12px; gap: 10px; } }
+button.xj-lib-shot-link { justify-self: start; text-align: start; color: #cbb3ff; cursor: pointer; }
+.xj-lib-shot-link:hover { text-decoration: underline; }
+.xj-lib-shot-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(36rem, 95vw);
+  max-height: 80dvh;
+  border: 1px solid #414555;
+  border-radius: 14px;
+  background: #141620;
+  color: #eeeaf4;
+}
+.xj-lib-shot-dialog::backdrop { background: #060810cc; }
+.xj-lib-shot-dialog header { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid #343747; }
+.xj-lib-shot-dialog header small, .xj-lib-shot-body details { color: #b3b4c4; font-size: .75rem; }
+.xj-lib-shot-dialog h2 { font-size: 1.05rem; font-weight: 650; }
+.xj-lib-shot-body { overflow: auto; padding: 16px 20px; overscroll-behavior: contain; }
+.xj-lib-shot-body section + section { margin-top: 16px; }
+.xj-lib-shot-body h3 { font-size: .9rem; font-weight: 600; color: #d1bdf7; }
+.xj-lib-shot-body li button { width: 100%; display: flex; gap: 10px; align-items: center; padding: 11px 4px; text-align: start; border-bottom: 1px solid #303241; cursor: pointer; }
+.xj-lib-shot-body li button:hover { background: #21232f; }
+.xj-lib-shot-body li strong { flex: none; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.xj-lib-shot-body li span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: .84rem; color: #c2c0ce; }
+.xj-lib-shot-body li svg { flex: none; margin-inline-start: auto; }

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
 from lib.audio_backends.base import (
@@ -15,7 +16,13 @@ from lib.audio_backends.base import (
     VoiceOption,
 )
 from lib.image_backends.base import ImageBackend, ImageCapability, ImageGenerationRequest, ImageGenerationResult
-from lib.text_backends.base import TextBackend, TextCapability, TextGenerationRequest, TextGenerationResult
+from lib.text_backends.base import (
+    StreamingTextBackend,
+    TextBackend,
+    TextCapability,
+    TextGenerationRequest,
+    TextGenerationResult,
+)
 from lib.video_backends.base import (
     VideoBackend,
     VideoCapabilities,
@@ -48,6 +55,23 @@ class CustomTextBackend:
         result = await self._delegate.generate(request)
         result.provider = self._provider_id
         return result
+
+    async def generate_stream(
+        self,
+        request: TextGenerationRequest,
+        on_chunk: Callable[[str], Awaitable[None]] | None,
+        *,
+        on_request: Callable[[TextGenerationRequest], None] | None = None,
+    ) -> TextGenerationResult:
+        if isinstance(self._delegate, StreamingTextBackend):
+            result = await self._delegate.generate_stream(request, on_chunk, on_request=on_request)
+            result.provider = self._provider_id
+            return result
+        if on_chunk is not None:
+            request.report_activity("finalOnly")
+        if on_request is not None:
+            on_request(request)
+        return await self.generate(request)
 
 
 class CustomImageBackend:

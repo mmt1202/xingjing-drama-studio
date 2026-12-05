@@ -18,14 +18,33 @@ export interface SelectedGenerationInput {
   readonly reference?: GenerationInputReference;
 }
 
-export function GenerationInputPicker({ api, scope, mediaType, selected, onChange, disabled }: {
+interface InputPickerProps {
   api: GenerationCenterApi; scope: GenerationWorkspaceScope; mediaType?: GenerationMediaType;
   selected: readonly SelectedGenerationInput[]; onChange: (value: readonly SelectedGenerationInput[]) => void; disabled: boolean;
-}) {
+}
+
+export function GenerationInputPicker(props: InputPickerProps) {
+  const { t } = useSubmissionTranslation();
+  const [wholeProject, setWholeProject] = useState(false);
+  const libraryEpisode = wholeProject ? undefined : props.scope.episodeId;
+  return <>
+    {props.scope.episodeId && <label className="mb-2 block text-sm">{t("inputScope")}
+      <select className={field} value={wholeProject ? "project" : "episode"} disabled={props.disabled}
+        onChange={event => setWholeProject(event.target.value === "project")}>
+        <option value="episode">{t("episodeInputs", { number: props.scope.episodeId })}</option>
+        <option value="project">{t("projectInputs")}</option>
+      </select>
+    </label>}
+    <InputChoices key={libraryEpisode ?? "project"} {...props} libraryEpisode={libraryEpisode} />
+  </>;
+}
+
+function InputChoices({ api, scope, mediaType, selected, onChange, disabled, libraryEpisode }: InputPickerProps & { libraryEpisode?: number }) {
   const { t } = useSubmissionTranslation();
   const sessionEpoch = useAuthStore((state) => state.sessionEpoch);
   const library = useMemo(() => createAssetsStoryboardApi({ getAccessToken: () => getTokenForSession(sessionEpoch) }), [sessionEpoch]);
   const { workspaceId, projectId } = scope;
+  const assetScope = useMemo(() => ({ workspaceId, projectId, episodeId: libraryEpisode ? String(libraryEpisode) : undefined }), [workspaceId, projectId, libraryEpisode]);
   const [assets, setAssets] = useState<readonly AssetItem[]>([]);
   const [outputs, setOutputs] = useState<readonly GenerationCandidateSet[]>([]);
   const [nextLibrary, setNextLibrary] = useState<string | null>(null);
@@ -39,7 +58,7 @@ export function GenerationInputPicker({ api, scope, mediaType, selected, onChang
   useEffect(() => {
     mounted.current = true;
     const abort = new AbortController();
-    void library.listAssets({ workspaceId, projectId }, { pageSize: 50 }, abort.signal).then((page) => {
+    void library.listAssets(assetScope, { pageSize: 50 }, abort.signal).then((page) => {
       if (!abort.signal.aborted) { setAssets(page.items); setNextLibrary(page.nextToken); setErrors((value) => ({ ...value, library: false })); }
     }).catch(() => { if (!abort.signal.aborted) setErrors((value) => ({ ...value, library: true })); })
       .finally(() => { if (!abort.signal.aborted) setLoading((value) => ({ ...value, library: false })); });
@@ -48,7 +67,7 @@ export function GenerationInputPicker({ api, scope, mediaType, selected, onChang
     }).catch(() => { if (!abort.signal.aborted) setErrors((value) => ({ ...value, generated: true })); })
       .finally(() => { if (!abort.signal.aborted) setLoading((value) => ({ ...value, generated: false })); });
     return () => { mounted.current = false; abort.abort(); };
-  }, [api, library, workspaceId, projectId, mediaType, reload]);
+  }, [api, library, assetScope, projectId, mediaType, reload]);
 
   async function more(kind: "library" | "generated") {
     if (loadingMore.current || disabled) return;
@@ -56,7 +75,7 @@ export function GenerationInputPicker({ api, scope, mediaType, selected, onChang
     setLoading((value) => ({ ...value, [kind]: true }));
     try {
       if (kind === "library" && nextLibrary) {
-        const page = await library.listAssets(scope, { pageSize: 50, pageToken: nextLibrary });
+        const page = await library.listAssets(assetScope, { pageSize: 50, pageToken: nextLibrary });
         if (mounted.current) { setAssets((value) => [...value, ...page.items.filter((item) => !value.some((previous) => previous.id === item.id))]); setNextLibrary(page.nextToken); }
       } else if (kind === "generated") {
         const page = await api.candidates(scope.projectId, { offset: outputs.length, limit: 50, mediaType });

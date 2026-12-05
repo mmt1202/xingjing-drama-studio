@@ -18,6 +18,7 @@ from collections.abc import AsyncIterable, Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Protocol, cast
 
 from fastapi import Request
@@ -25,10 +26,12 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from lib.audio_utils import probe_reference_audio_total_seconds
 from server.xingjing_audio.timeline import SubtitleCue, SubtitleTimeline
 from server.xingjing_audio_persistence.models import generation_tasks
 from server.xingjing_audio_persistence.repository import AudioPersistenceConflict, AudioPostgresRepository, AudioScope
 from server.xingjing_budget import BudgetAdmissionService, BudgetTarget
+from server.xingjing_generation.creative_trace import CreativeTrace, TraceSetting, creative_trace
 from server.xingjing_identity_context import (
     PlatformSessionGateway,
     TrustedWorkspaceContext,
@@ -221,11 +224,18 @@ class AudioRuntime:
         status: str | None = None,
         task_kind: str | None = None,
         query: str | None = None,
+        resource_id: str | None = None,
         offset: int = 0,
         limit: int = 50,
     ) -> tuple[tuple[Mapping[str, Any], ...], int]:
         return await self._repository_or_raise().list_generation_tasks(
-            scope, status=status, task_kind=task_kind, query=query, offset=offset, limit=limit
+            scope,
+            status=status,
+            task_kind=task_kind,
+            query=query,
+            offset=offset,
+            limit=limit,
+            **({"resource_id": resource_id} if resource_id else {}),
         )
 
     async def list_audit_events(
@@ -562,6 +572,29 @@ class AudioRuntime:
             source_task_id=source_task_id,
         )
 
+    async def preview_recording_trace(
+        self, scope: AudioScope, resource_id: str, approved_speech_text: str | None
+    ) -> CreativeTrace:
+        cue = _recording_cue(
+            await self._repository_or_raise().get_subtitle_cue(scope, resource_id),
+            {"approved_speech_text": approved_speech_text},
+        )
+        settings: dict[str, TraceSetting] = {}
+        for field, name in (
+            ("language", "language"),
+            ("startMs", "start_ms"),
+            ("endMs", "end_ms"),
+            ("episodeId", "episode_number"),
+        ):
+            value = cue.get(field)
+            if isinstance(value, (str, int)):
+                settings[name] = value
+        source = cue.get("source")
+        shot = source.get("shotNo") if isinstance(source, Mapping) else None
+        return creative_trace(
+            "audio", cast(str, cue["text"]), settings=settings, sources=[shot] if isinstance(shot, str) else ()
+        )
+
     async def create_media_task(
         self,
         scope: AudioScope,
@@ -574,6 +607,7 @@ class AudioRuntime:
         idempotency_key: str,
         max_attempts: int = 2,
         budget_scope: Mapping[str, object] | None = None,
+        approved_speech_text: str | None = None,
     ) -> Mapping[str, Any]:
         provider = self._provider_or_raise()
         repository = self._repository_or_raise()
@@ -581,6 +615,17 @@ class AudioRuntime:
         if billing is None:
             raise AudioRuntimeUnavailable("AUDIO_BILLING_NOT_CONFIGURED")
         estimated_minor = billing.estimate(task_kind)
+        cue = None
+        if resource_type == "subtitle_cue":
+            cue = await repository.get_subtitle_cue(scope, resource_id)
+            expected_scope = {"kind": "episode", "episodeId": cue["episodeId"]}
+            if task_kind != "audio" or (budget_scope is not None and dict(budget_scope) != expected_scope):
+                raise ValueError("INVALID_BUDGET_SCOPE")
+            budget_scope = expected_scope
+        if approved_speech_text is not None and (
+            cue is None or not approved_speech_text.strip() or len(approved_speech_text) > 4000
+        ):
+            raise ValueError("AUDIO_CUE_TEXT_INVALID")
         target = _budget_target(budget_scope, resource_type=resource_type, resource_id=resource_id)
         fingerprint = (
             _fingerprint("create_media_task", task_id, task_kind, resource_type, resource_id, max_attempts)
@@ -589,6 +634,8 @@ class AudioRuntime:
                 "create_media_task", task_id, task_kind, resource_type, resource_id, max_attempts, dict(budget_scope)
             )
         )
+        if approved_speech_text is not None:
+            fingerprint = _fingerprint(fingerprint, approved_speech_text)
         task = await repository.create_generation_task(
             scope=scope,
             task_id=task_id,
@@ -606,6 +653,7 @@ class AudioRuntime:
             timeout_at=datetime.now(UTC) + timedelta(seconds=self._task_timeout_seconds),
             budget_target=target,
             shared_scope_authorized=bool({"project.manage", "billing.budget.manage"} & context.permissions),
+            **({"approved_speech_text": approved_speech_text} if approved_speech_text is not None else {}),
         )
         if task["status"] != "pending":
             return task
@@ -616,7 +664,9 @@ class AudioRuntime:
             return await self._get_task(scope, str(task["id"]))
         task = claimed
         try:
-            submission = await provider.submit(scope=scope, task=task)
+            submission = await provider.submit(
+                scope=scope, task={**task, "subtitleCue": _recording_cue(cue, task)} if cue else task
+            )
             if not submission.provider_name or not submission.provider_task_id:
                 raise AudioRuntimeUnavailable("AUDIO_PROVIDER_INVALID_SUBMISSION")
         except Exception as error:
@@ -656,6 +706,61 @@ class AudioRuntime:
             failure_metadata={},
         )
 
+    async def adopt_cue_recording(
+        self, scope: AudioScope, context: TrustedWorkspaceContext, *, task_id: str
+    ) -> Mapping[str, Any]:
+        task = await self._get_task(scope, task_id)
+        if task["status"] != "succeeded" or task.get("resource_type") != "subtitle_cue" or task["task_kind"] != "audio":
+            raise ValueError("AUDIO_CUE_OUTPUT_NOT_READY")
+        cue = _recording_cue(await self._repository_or_raise().get_subtitle_cue(scope, str(task["resource_id"])), task)
+        result = task.get("result_metadata") or {}
+        output = next((o for o in result.get("outputs", []) if str(o.get("mimeType", "")).startswith("audio/")), None)
+        if not output:
+            raise ValueError("AUDIO_CUE_OUTPUT_NOT_READY")
+        key = str(output["objectKey"])
+        stored = await self._inspect_object(scope, key)
+        if (stored.sha256, stored.size_bytes) != (output.get("sha256"), output.get("sizeBytes")):
+            raise ValueError("AUDIO_CUE_OUTPUT_CHANGED")
+        path, _ = await self.media_object_file(scope, key)
+        seconds = await probe_reference_audio_total_seconds([Path(path)])
+        if not seconds or seconds <= 0:
+            raise AudioRuntimeUnavailable("AUDIO_CUE_DURATION_UNAVAILABLE")
+        duration_ms = round(seconds * 1000)
+        identity = hashlib.sha256((task_id + ":" + stored.sha256).encode()).hexdigest()[:32]
+        track_id, version_id = "voice-" + identity, "recording-" + identity
+        await self.create_audio_track(
+            scope,
+            context,
+            track_id=track_id,
+            track_kind="dialogue",
+            episode_number=cue["episodeId"],
+            title=cue["text"][:120],
+            idempotency_key="cue-track-" + identity,
+        )
+        clip = {
+            "id": cue["id"],
+            "startMs": 0,
+            "endMs": duration_ms,
+            "roleId": "dialogue",
+            "voiceId": "generated",
+            "text": cue["text"],
+            "language": cue["language"],
+            "episodeStartMs": cue["startMs"],
+            "subtitleVersionId": cue["subtitleVersionId"],
+            **({"source": cue["source"]} if cue.get("source") else {}),
+        }
+        return await self.append_audio_version(
+            scope,
+            context,
+            track_id=track_id,
+            version_id=version_id,
+            expected_version=1,
+            cue_payload={"durationMs": duration_ms, "clips": [clip]},
+            object_key=key,
+            source_task_id=task_id,
+            idempotency_key="cue-recording-" + identity,
+        )
+
     async def retry_media_task(
         self,
         scope: AudioScope,
@@ -690,6 +795,9 @@ class AudioRuntime:
         retrying = claimed
         next_attempt = int(retrying["attempt_count"])
         try:
+            if retrying.get("resource_type") == "subtitle_cue":
+                cue = await repository.get_subtitle_cue(scope, str(retrying["resource_id"]))
+                retrying = {**retrying, "subtitleCue": _recording_cue(cue, retrying)}
             submission = await self._provider_or_raise().submit(scope=scope, task=retrying)
             if not submission.provider_name or not submission.provider_task_id:
                 raise AudioRuntimeUnavailable("AUDIO_PROVIDER_INVALID_SUBMISSION")
@@ -1193,12 +1301,53 @@ def _srt_content(cues: list[dict[str, Any]]) -> bytes:
     return ("\n\n".join(blocks) + "\n").encode("utf-8")
 
 
+def _cue_source(raw: Any, shot_id: str | None) -> dict[str, Any]:
+    if not isinstance(raw, dict) or not all(
+        isinstance(raw.get(k), str) and 0 < len(raw[k]) <= 256 for k in ("shotId", "storyboardId", "shotNo")
+    ):
+        raise ValueError("INVALID_SUBTITLE_CUE")
+    if raw["shotId"] != shot_id or type(raw.get("line")) is not int or raw["line"] < 1:
+        raise ValueError("INVALID_SUBTITLE_CUE")
+    source = {k: raw[k] for k in ("shotId", "storyboardId", "shotNo", "line")}
+    version = raw.get("scriptVersionId")
+    if isinstance(version, str) and 0 < len(version) <= 256:
+        source["scriptVersionId"] = version
+    anchor = raw.get("anchor")
+    if anchor is not None:
+        if (
+            not version
+            or not isinstance(anchor, dict)
+            or anchor.get("kind") not in ("action", "dialogue", "narration")
+            or any(not isinstance(anchor.get(k), str) for k in ("text", "sceneId", "sceneTitle", "paragraphId"))
+            or type(anchor.get("start")) is not int
+            or type(anchor.get("end")) is not int
+            or not 0 <= anchor["start"] < anchor["end"]
+            or len(anchor["text"]) > 64000
+        ):
+            raise ValueError("INVALID_SUBTITLE_CUE")
+        source["anchor"] = {
+            k: anchor[k] for k in ("text", "sceneId", "sceneTitle", "paragraphId", "kind", "start", "end")
+        }
+        if heading := anchor.get("heading"):
+            if (
+                not isinstance(heading, dict)
+                or type(heading.get("start")) is not int
+                or not 0 <= heading["start"] <= anchor["start"]
+                or not isinstance(heading.get("text"), str)
+                or len(heading["text"]) > 64000
+            ):
+                raise ValueError("INVALID_SUBTITLE_CUE")
+            source["anchor"]["heading"] = {"start": heading["start"], "text": heading["text"]}
+    return source
+
+
 def _validate_subtitle_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     duration_ms = payload.get("durationMs")
     raw_cues = payload.get("cues")
     if isinstance(duration_ms, bool) or not isinstance(duration_ms, int) or not isinstance(raw_cues, list):
         raise ValueError("INVALID_SUBTITLE_TIMELINE")
     parsed: list[SubtitleCue] = []
+    sources: dict[str, dict[str, Any]] = {}
     for raw in raw_cues:
         if not isinstance(raw, Mapping):
             raise ValueError("INVALID_SUBTITLE_CUE")
@@ -1218,6 +1367,8 @@ def _validate_subtitle_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
         ):
             raise ValueError("INVALID_SUBTITLE_CUE")
         parsed.append(SubtitleCue(cue_id, start_ms, end_ms, text_value, source_line_id))
+        if raw.get("source") is not None:
+            sources[cue_id] = _cue_source(raw["source"], source_line_id)
     timeline = SubtitleTimeline.create(duration_ms, tuple(parsed))
     return {
         "durationMs": timeline.duration_ms,
@@ -1228,6 +1379,7 @@ def _validate_subtitle_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
                 "endMs": cue.end_ms,
                 "text": cue.text,
                 **({"sourceLineId": cue.source_line_id} if cue.source_line_id else {}),
+                **({"source": sources[cue.cue_id]} if cue.cue_id in sources else {}),
             }
             for cue in timeline.cues
         ],
@@ -1322,6 +1474,11 @@ def _budget_target(value: Mapping[str, object] | None, *, resource_type: str, re
 def _submission_unknown(task: Mapping[str, Any]) -> bool:
     failure = task.get("failure_metadata")
     return isinstance(failure, Mapping) and failure.get("submission_unknown") is True
+
+
+def _recording_cue(cue: Mapping[str, Any], task: Mapping[str, Any]) -> dict[str, Any]:
+    approved = task.get("approved_speech_text")
+    return {**cue, **({"text": approved} if isinstance(approved, str) else {})}
 
 
 def _fingerprint(operation: str, *values: object) -> str:

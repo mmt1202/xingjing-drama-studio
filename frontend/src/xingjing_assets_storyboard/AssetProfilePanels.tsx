@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { ArrowUpRight, BookImage, ChevronDown, History, PencilRuler } from "lucide-react";
 import { useQueueText } from "@/xingjing_generation_center/queue-i18n";
-import { ReferencePreview, assetHasReferenceImage } from "./AssetReferenceGeneration";
+import { ReferencePreview } from "./AssetReferenceGeneration";
+import { activeAssetArtwork } from "./asset-artwork";
+import { ReferenceImageActivity, referenceImageTask } from "./ReferenceImageActivity";
 import { profileLabel, useAssetProfileTranslation } from "./asset-profile-i18n";
 import { useAssetEditorTranslation } from "./editor-i18n";
 import type { AssetItem, AssetVersion, TaskReceipt } from "./contracts";
@@ -14,17 +16,21 @@ export function CharacterArtworkLink({ asset, workspaceId, projectId, task, bloc
 }) {
   const { t } = useAssetEditorTranslation();
   const { t: queue } = useQueueText();
-  const current = asset.versions.find((version) => version.id === asset.currentVersionId);
-  const hasImage = assetHasReferenceImage(asset);
-  const imageId = hasImage && current?.generatedAssetId;
+  const imageId = activeAssetArtwork(asset, "image_generation")?.generatedAssetId;
+  const hasImage = Boolean(imageId);
+  const hasExpressions = Boolean(activeAssetArtwork(asset, "character_expressions"));
   const source = imageId && projectId && `/api/v1/generation-assets/${encodeURIComponent(imageId)}/content?projectId=${encodeURIComponent(projectId)}`;
   const working = task && ["queued", "retrying", "running", "cancelling"].includes(task.status);
-  const candidates = task?.status === "succeeded" && task.outputAssetIds?.some((id) => !asset.versions.some((v) => v.generatedAssetId === id));
+  const referenceTask = referenceImageTask(asset.id, task, projectId);
+  const adoptedDerivative = task?.capability === "character_turnaround" || task?.capability === "character_expressions"
+    ? activeAssetArtwork(asset, task.capability)?.generatedAssetId : undefined;
+  const candidates = task?.status === "succeeded" && task.outputAssetIds?.some((id) => id !== adoptedDerivative);
   return <section className="xj-profile-side xj-profile-art">
     <h2><PencilRuler size={18} aria-hidden="true" />{t("drawing")}</h2>
     {source && projectId && <ReferencePreview key={source} source={source} workspaceId={workspaceId} projectId={projectId} alt={t("alt", { name: asset.name })} />}
     <p>{t(hasImage ? "artReady" : "artEmpty")}</p>
-    {(working || candidates) && <div className="xj-profile-task" role="status">
+    <ReferenceImageActivity asset={asset} workspaceId={workspaceId} projectId={projectId} task={referenceTask} recordInNewTab/>
+    {!referenceTask && (working || candidates) && <div className="xj-profile-task" role="status">
       <p>{t(working ? task?.waitingStopped ? "stopped" : "working" : "review")}</p>
       {task && projectId && <a href={`/app/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/tasks?taskId=${encodeURIComponent(task.taskId)}`} target="_blank" rel="noopener noreferrer">{queue("detail")}<ArrowUpRight size={13} aria-hidden="true" /></a>}
     </div>}
@@ -32,7 +38,7 @@ export function CharacterArtworkLink({ asset, workspaceId, projectId, task, bloc
       <button type="button" className="xj-lib-btn" disabled={blocked && !savingAllowed} onClick={savingAllowed ? onSaveAndOpen : () => onOpen("turnaround")}>
         <BookImage aria-hidden="true" size={16} />{t(savingAllowed ? "saveBoard" : "board")}
       </button>
-      {hasImage && <button type="button" className="xj-lib-textbtn" disabled={blocked} onClick={() => onOpen("expressions")}>{t("expressions")}</button>}
+      {(hasImage || hasExpressions) && <button type="button" className="xj-lib-textbtn" disabled={blocked} onClick={() => onOpen("expressions")}>{t("expressions")}</button>}
     </div>
     {blocked && !savingAllowed && <small>{t("saveBefore")}</small>}
   </section>;

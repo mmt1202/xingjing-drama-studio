@@ -1,12 +1,18 @@
+import type { AiOptions } from "@/xingjing_ai/overrides";
+import { readCreationStep } from "@/xingjing_ai/creation-progress";
 import { generationServicesPath, type GenerationService } from "@/xingjing_generation_center/services";
-import { createAuthenticatedFetcher } from "@/utils/auth";
+import { AuthSessionError, createAuthenticatedFetcher, getSessionEpoch } from "@/utils/auth";
+import { decodeSseEvent, type SseEvent } from "@/xingjing_platform_runtime/sse";
 import i18n from "@/i18n";
 import type {
   ActionInput,
   AssetAction,
   AssetActionResult,
+  AssetDraftEvent,
+  AssetDraftSettings,
   AssetItem,
   AssetListQuery,
+  EpisodeImageNeeds,
   LibraryProduction,
   ProjectArtDirection,
   AssetsStoryboardPort,
@@ -63,6 +69,8 @@ interface Envelope<T> {
   readonly meta?: ResponseMeta;
 }
 
+type ReadSuccess<T> = (response: Response, requestId: string) => Promise<Envelope<T>>;
+
 interface ErrorEnvelope {
   readonly error?: {
     readonly code?: string;
@@ -74,16 +82,23 @@ interface ErrorEnvelope {
 }
 
 interface GenerationTaskDetailPayload {
+  readonly productionTrace?: TaskReceipt["productionTrace"] | null;
+  readonly creatorImport?: TaskReceipt["creatorImport"];
   readonly task: {
     readonly task_id: string;
     readonly status: TaskReceipt["status"];
     readonly output_asset_ids: readonly string[];
-    readonly request?: { readonly capability?: string };
-    readonly creator?: { readonly state?: string };
+    readonly request?: { readonly capability?: string; readonly prompt?: string };
+    readonly creator?: TaskReceipt["creator"];
     readonly failure?: { readonly message?: string } | null;
   };
   readonly generatedAssets: readonly { readonly asset_id: string }[];
-  readonly progress?: { readonly percent?: number; readonly nativeExecution?: { readonly status?: string } } | null;
+  readonly progress?: {
+    readonly latest?: { readonly percent?: number } | null;
+    readonly queue_position?: number | null;
+    readonly nativeExecution?: { readonly status?: string } | null;
+    readonly modelReservation?: { readonly submissionUnconfirmed?: boolean };
+  } | null;
   readonly billing?: {
     readonly currency?: string;
     readonly estimated_minor?: number;
@@ -127,11 +142,115 @@ export interface AssetsStoryboardApiOptions {
   readonly getAccessToken?: () => string | null | Promise<string | null>;
 }
 
-function defaultId(): string {
+export function createAssetRequestKey(): string {
   return (
     globalThis.crypto?.randomUUID?.() ??
     `${Date.now()}-${Math.random().toString(36).slice(2)}`
   );
+}
+
+function currentLocale(): string {
+  return i18n.resolvedLanguage ?? i18n.language ?? "zh";
+}
+
+export function captureAssetDraftSettings(options: Readonly<Partial<AiOptions>> = {}): AssetDraftSettings {
+  return {
+    locale: currentLocale(),
+    aiOptions: { ...options },
+  };
+}
+
+function networkError(requestId: string, cause?: unknown) {
+  return new AssetsStoryboardApiError(null, "NETWORK_ERROR", i18n.t("errors:network_error"), requestId, true, cause);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isDraftEnvelope(value: unknown, key: "profileDraft" | "turnaroundPlan"): value is Envelope<AssetActionResult> {
+  if (!isRecord(value) || !isRecord(value.data)) return false;
+  const draft = value.data[key];
+  if (!isRecord(draft)) return false;
+  return Number.isSafeInteger(draft.assetVersion) && typeof draft.usedScript === "boolean" &&
+    isRecord(draft.fields) && Object.values(draft.fields).every((field) => typeof field === "string") &&
+    (draft.reply === undefined || typeof draft.reply === "string") &&
+    (draft.excerpt === undefined || typeof draft.excerpt === "string") &&
+    (draft.referenceNames === undefined || Array.isArray(draft.referenceNames) && draft.referenceNames.every(name => typeof name === "string"));
+}
+
+function draftUpdate({ type, data }: SseEvent): AssetDraftEvent | undefined {
+  if (!isRecord(data)) return;
+  if (type === "activity") {
+    const step = readCreationStep(data);
+    if (step) return { type, step };
+  }
+  if (type === "stage" && data.stage === "writing") return { type: "writing" };
+  if (type === "stage" && data.stage === "sources" && typeof data.usedScript === "boolean") {
+    return { type: "sources", usedScript: data.usedScript, ...(typeof data.excerpt === "string" ? { excerpt: data.excerpt } : {}) };
+  }
+  if (type === "reply" && typeof data.text === "string") return { type, text: data.text };
+  if (type === "field" && typeof data.key === "string" && typeof data.text === "string") {
+    return { type, key: data.key, text: data.text };
+  }
+}
+
+async function readAssetDraft(
+  response: Response,
+  requestId: string,
+  key: "profileDraft" | "turnaroundPlan",
+  signal?: AbortSignal,
+  onEvent?: (event: AssetDraftEvent) => void,
+): Promise<Envelope<AssetActionResult>> {
+  const complete = (body: unknown) => {
+    if (!isDraftEnvelope(body, key)) throw networkError(requestId);
+    return body;
+  };
+  const interrupted = (cause: unknown): never => {
+    signal?.throwIfAborted();
+    throw networkError(requestId, cause);
+  };
+  if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "text/event-stream") {
+    return complete(await response.json().catch(interrupted));
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw networkError(requestId);
+  const session = getSessionEpoch();
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const chunk = await reader.read().catch(interrupted);
+      signal?.throwIfAborted();
+      if (getSessionEpoch() !== session) throw new AuthSessionError("AUTH_SESSION_CHANGED", 409);
+      buffer += decoder.decode(chunk.value, { stream: !chunk.done });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() ?? "";
+      if (chunk.done && buffer) blocks.push(buffer);
+      for (const block of blocks) {
+        const event = decodeSseEvent(block);
+        if (!event) continue;
+        if (event.type === "done") return complete(event.data);
+        if (event.type === "error") {
+          const error = event.data;
+          if (!isRecord(error) || typeof error.code !== "string" || typeof error.status !== "number") throw networkError(requestId);
+          throw new AssetsStoryboardApiError(error.status, error.code, i18n.t("errors:unknown_error"), requestId,
+            error.code === "ASSET_PROFILE_IN_PROGRESS" || error.status >= 500);
+        }
+        const update = draftUpdate(event);
+        if (update) onEvent?.(update);
+        signal?.throwIfAborted();
+      }
+      if (chunk.done) throw networkError(requestId);
+    }
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    cancel();
+    reader.releaseLock();
+  }
 }
 
 function requireProject(scope: WorkspaceProjectScope): string {
@@ -225,7 +344,7 @@ export function createAssetsStoryboardApi(
   options: AssetsStoryboardApiOptions = {},
 ): AssetsStoryboardPort {
   const fetcher = createAuthenticatedFetcher({ fetcher: options.fetcher });
-  const createId = options.createId ?? defaultId;
+  const createId = options.createId ?? createAssetRequestKey;
   const baseUrl = options.baseUrl ?? "/api/v1";
   const replayKeys = new Map<string, string>();
 
@@ -234,11 +353,12 @@ export function createAssetsStoryboardApi(
     path: string,
     init: RequestInit = {},
     signal?: AbortSignal,
+    readSuccess?: ReadSuccess<T>,
   ): Promise<Envelope<T>> {
     const requestId = createId();
     const headers = new Headers(init.headers);
-    headers.set("Accept", "application/json");
-    headers.set("Accept-Language", i18n.resolvedLanguage ?? i18n.language ?? "zh");
+    if (!headers.has("Accept")) headers.set("Accept", "application/json");
+    if (!headers.has("Accept-Language")) headers.set("Accept-Language", currentLocale());
     headers.set("X-Request-Id", requestId);
     const token = await options.getAccessToken?.();
     if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -256,28 +376,19 @@ export function createAssetsStoryboardApi(
         (cause instanceof Error && cause.name === "AbortError")
       )
         throw cause;
-      throw new AssetsStoryboardApiError(
-        null,
-        "NETWORK_ERROR",
-        "网络请求失败",
-        requestId,
-        true,
-        cause,
-      );
+      throw networkError(requestId, cause);
     }
-    const body = (await response.json().catch(() => ({}))) as Partial<
-      Envelope<T>
-    > &
-      ErrorEnvelope;
+    const responseId = response.headers.get("X-Request-Id") ?? requestId;
+    if (response.ok && readSuccess) return readSuccess(response, responseId);
+    const raw: unknown = await response.json().catch(() => undefined);
+    const body = (isRecord(raw) ? raw : {}) as Partial<Envelope<T>> & ErrorEnvelope;
     if (!response.ok) {
       throw new AssetsStoryboardApiError(
         response.status,
         body.error?.code ?? "REQUEST_FAILED",
         body.error?.message ?? "请求失败",
-        body.meta?.requestId ??
-          response.headers.get("X-Request-Id") ??
-          requestId,
-        body.error?.retryable ?? response.status >= 500,
+        body.meta?.requestId ?? responseId,
+        body.error?.retryable ?? (body.error?.code === "ASSET_PROFILE_IN_PROGRESS" || response.status >= 500),
         body.error?.details,
       );
     }
@@ -308,6 +419,7 @@ export function createAssetsStoryboardApi(
     if ("storyboardId" in query && query.storyboardId) search.set("storyboardId", query.storyboardId);
     if ("browseStoryboard" in query && query.browseStoryboard) search.set("browseStoryboard", "true");
     if ("includeQualityPolicy" in query && query.includeQualityPolicy) search.set("includeQualityPolicy", "true");
+    if ("omitHistory" in query && query.omitHistory) search.set("omitHistory", "true");
     const response = await request<readonly T[]>(
       scope,
       `${path}?${search}`,
@@ -330,6 +442,7 @@ export function createAssetsStoryboardApi(
     path: string,
     input: ActionInput<TAction>,
     signal?: AbortSignal,
+    draft?: { settings: AssetDraftSettings; stream: boolean; read: ReadSuccess<T> },
   ): Promise<T> {
     const payload =
       (input.action === "commitImport" || input.action === "generateShots") &&
@@ -337,14 +450,21 @@ export function createAssetsStoryboardApi(
       !input.payload?.episodeId
         ? { ...input.payload, episodeId: scope.episodeId }
         : (input.payload ?? {});
-    const body = { action: input.action, targetId: input.targetId, payload };
-    const fingerprint = stableFingerprint(scope, path, { ...body, version: input.version ?? null });
+    const aiOptions = draft?.settings.aiOptions ?? input.aiOptions;
+    const body = { action: input.action, targetId: input.targetId, payload, ...(aiOptions ? { aiOptions } : {}) };
+    const fingerprint = stableFingerprint(scope, path, {
+      ...body,
+      ...(draft ? { action: input.action === "recoverAssetProfile" ? "draftAssetProfile" : input.action === "recoverTurnaroundPlan" ? "draftTurnaroundPlan" : input.action, locale: draft.settings.locale } : {}),
+      version: input.version ?? null,
+    });
     const idempotencyKey = input.idempotencyKey ?? replayKeys.get(fingerprint) ?? createId();
     replayKeys.set(fingerprint, idempotencyKey);
     const headers = new Headers({
       "Content-Type": "application/json",
       "Idempotency-Key": idempotencyKey,
     });
+    if (draft) headers.set("Accept-Language", draft.settings.locale);
+    if (draft?.stream) headers.set("Accept", "text/event-stream");
     if (input.version !== undefined)
       headers.set("If-Match", `"${input.version}"`);
     const response = await request<T>(
@@ -352,8 +472,9 @@ export function createAssetsStoryboardApi(
       path,
       { method: "POST", headers, body: JSON.stringify(body) },
       signal,
+      draft?.read,
     );
-    replayKeys.delete(fingerprint);
+    if (replayKeys.get(fingerprint) === idempotencyKey) replayKeys.delete(fingerprint);
     return response.data;
   }
 
@@ -423,6 +544,11 @@ export function createAssetsStoryboardApi(
       return (await request<Record<string, LibraryProduction>>(scope, `/projects/${requireProject(scope)}/assets/production/status`,
         { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }) }, signal)).data;
     },
+    async readEpisodeImageNeeds(scope, signal) {
+      if (!scope.episodeId) throw new Error("Episode required");
+      const query = new URLSearchParams({ episodeId: scope.episodeId });
+      return (await request<EpisodeImageNeeds>(scope, `/projects/${requireProject(scope)}/shots/image-needs?${query}`, {}, signal)).data;
+    },
     async startLibraryProduction(scope, input) {
       return (await request<{accepted: number; skipped: number}>(scope, `/projects/${requireProject(scope)}/assets/production/orders`,
         { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })).data;
@@ -490,6 +616,10 @@ export function createAssetsStoryboardApi(
         nextToken: page.data.next_cursor,
         requestId: page.meta?.requestId,
       };
+    },
+    async getReferenceImpact(scope, assetId, signal) {
+      const path = `/projects/${requireProject(scope)}/assets/${encodeURIComponent(assetId)}/reference-impact`;
+      return (await request<import("./reference-impact").ReferenceImpact>(scope, path, { cache: "no-store" }, signal)).data;
     },
     listShots: (scope, query = {}, signal) =>
       list<ShotItem>(
@@ -573,7 +703,7 @@ export function createAssetsStoryboardApi(
       );
       replayKeys.delete(fingerprint);
     },
-    async assetAction(scope, input, signal) {
+    async assetAction(scope, input, signal, onDraftEvent) {
       if (input.action === "licenseMarketAsset") {
         if (!input.targetId || input.version === undefined)
           throw new Error("market item and revision are required");
@@ -617,11 +747,20 @@ export function createAssetsStoryboardApi(
         replayKeys.delete(fingerprint);
         return { message: `已创建授权副本项目 ${fork.data.target_project_id}` };
       }
+      const projectId = actionProject(scope, input);
+      const turnaround = input.action === "draftTurnaroundPlan" || input.action === "recoverTurnaroundPlan";
+      const isProfile = input.action === "draftAssetProfile" || input.action === "recoverAssetProfile" || turnaround;
       return action<AssetActionResult, AssetAction>(
         scope,
-        `/projects/${encodeURIComponent(actionProject(scope, input))}/assets/actions`,
+        `/projects/${encodeURIComponent(projectId)}/assets/actions`,
         input,
         signal,
+        isProfile ? {
+          settings: input.draftSettings ?? captureAssetDraftSettings(input.aiOptions),
+          stream: Boolean(onDraftEvent),
+          read: (response, requestId) => readAssetDraft(response, requestId,
+            turnaround ? "turnaroundPlan" : "profileDraft", signal, onDraftEvent),
+        } : undefined,
       );
     },
     async downloadRightsEvidence(scope, asset, recordId, signal) {
@@ -656,9 +795,9 @@ export function createAssetsStoryboardApi(
       );
       return response.data;
     },
-    async getGenerationServices(scope, capabilities, signal, mediaType = "image") {
+    async getGenerationServices(scope, capabilities, signal, mediaType = "image", model) {
       if (!scope.projectId) throw new Error("PROJECT_REQUIRED");
-      return (await request<{ services: GenerationService[] }>(scope, generationServicesPath(scope.projectId, mediaType, capabilities), {}, signal)).data.services;
+      return (await request<{ services: GenerationService[] }>(scope, generationServicesPath(scope.projectId, mediaType, capabilities, model), {}, signal)).data.services;
     },
     async getGenerationCreditBalance(workspaceId, signal) {
       const path = `/workspaces/${encodeURIComponent(workspaceId)}/credit-account`;
@@ -681,8 +820,9 @@ export function createAssetsStoryboardApi(
       const path = `/projects/${requireProject(scope)}/assets/${encodeURIComponent(assetId)}/latest-character-image`;
       return (await request<{ task: TaskReceipt | null }>(scope, path, { cache: "no-store" }, signal)).data.task;
     },
-    async getCharacterArtworks(scope, assetId, offset, limit, signal) {
+    async getCharacterArtworks(scope, assetId, offset, limit, signal, capability) {
       const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+      if (capability) query.set("capability", capability);
       const path = `/projects/${requireProject(scope)}/assets/${encodeURIComponent(assetId)}/character-artworks?${query}`;
       return (await request<CharacterArtworkPage>(scope, path, { cache: "no-store" }, signal)).data;
     },
@@ -695,7 +835,7 @@ export function createAssetsStoryboardApi(
       const detail = await request<GenerationTaskDetailPayload>(
         scope,
         `/generation-tasks/${encodeURIComponent(task.taskId)}?projectId=${projectId}&creatorView=1`,
-        {},
+        { cache: "no-store" },
         signal,
       );
       const outputAssetIds = detail.data.generatedAssets.map(
@@ -703,13 +843,21 @@ export function createAssetsStoryboardApi(
       );
       return {
         taskId: detail.data.task.task_id,
+        productionTrace: detail.data.productionTrace ?? undefined,
+        creatorImport: detail.data.creatorImport,
         capability: detail.data.task.request?.capability ?? task.capability,
         sourceVersionId: task.sourceVersionId,
-        executionUnconfirmed: detail.data.progress?.nativeExecution?.status === "unknown",
+        creator: detail.data.task.creator,
+        submittedPrompt: detail.data.task.request?.prompt ?? task.submittedPrompt,
+        submissionKey: task.submissionKey,
+        nativeStage: detail.data.progress?.nativeExecution?.status,
+        queuePosition: detail.data.progress?.queue_position ?? undefined,
+        executionUnconfirmed: detail.data.task.creator?.state === "checking"
+          || detail.data.progress?.nativeExecution?.status === "unknown" || detail.data.progress?.modelReservation?.submissionUnconfirmed === true,
         waitingStopped: detail.data.task.creator?.state === "waiting_stopped",
         projectId: decodeURIComponent(projectId),
         status: detail.data.task.status,
-        progress: detail.data.progress?.percent,
+        progress: detail.data.progress?.latest?.percent,
         statusUrl: `/api/v1/generation-tasks/${encodeURIComponent(task.taskId)}?projectId=${projectId}`,
         outputAssetIds,
         outputUrls: outputAssetIds.map(

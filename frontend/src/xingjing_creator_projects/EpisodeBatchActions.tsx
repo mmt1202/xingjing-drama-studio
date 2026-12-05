@@ -1,5 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, CheckCheck, ListChecks } from "lucide-react";
+import { getSessionEpoch } from "@/utils/auth";
+import { AiActionSettings, useActionAiOptions } from "@/xingjing_ai/AiActionSettings";
+import { actionChoiceKey, consumeActionChoice, readActionChoice, rememberedChoiceTarget } from "@/xingjing_ai/overrides";
+import { useAiSettings } from "@/xingjing_ai/use-ai-settings";
 import { CreatorApiError } from "./api";
 import { episodeButton as button, episodeInput as input } from "./EpisodeDetails";
 import { useEpisodeProductionTranslation } from "./episode-production-i18n";
@@ -15,6 +19,30 @@ const outcomes = (commands: ProductionCommand[]): Outcome[] => commands.map(comm
   command, status: command.existingId ? "existing" : command.issue ? "blocked" : "ready", error: command.issue ?? undefined,
 }));
 const errorCode = (reason: unknown) => reason instanceof CreatorApiError ? reason.code : "NETWORK_ERROR";
+const batchShotTarget = (command: ProductionCommand) => JSON.stringify([String(command.episode), "batchGenerateShots", command.idempotencyKey]);
+const pendingCommands = new Set<string>();
+function awaitingReceipt(key: string) {
+  if (pendingCommands.has(key)) return true;
+  try { return sessionStorage.getItem(key + ":pending") === "1"; } catch { return false; }
+}
+function markPending(key: string, pending: boolean) {
+  if (pending) pendingCommands.add(key); else pendingCommands.delete(key);
+  try {
+    if (pending) sessionStorage.setItem(key + ":pending", "1"); else sessionStorage.removeItem(key + ":pending");
+  } catch { /* The current page retains the unresolved command. */ }
+}
+function mayHaveBeenAccepted(reason: unknown) {
+  if (!(reason instanceof CreatorApiError)) return true;
+  return reason.code === "SMART_STORYBOARD_REQUEST_IN_PROGRESS" ||
+    (reason.code !== "SMART_STORYBOARD_MODEL_FAILED" && (reason.retryable || reason.status >= 500 || [401, 408, 429].includes(reason.status)));
+}
+function BatchShotSettings({ workspaceId, projectId, command, label, disabled }: {
+  workspaceId: string; projectId: string; command: ProductionCommand; label: string; disabled: boolean;
+}) {
+  const choice = useActionAiOptions(workspaceId, projectId, "storyboard", batchShotTarget(command));
+  return <AiActionSettings workspaceId={workspaceId} projectId={projectId} kind="storyboard" scopeKey={choice.key}
+    label={label} value={choice.value} onChange={choice.setValue} disabled={disabled || awaitingReceipt(choice.key)}/>;
+}
 function sameCommands(before: Outcome[], after: ProductionCommand[]) {
   return before.length === after.length && before.every(({ command }, index) => {
     const next = after[index];
@@ -23,14 +51,15 @@ function sameCommands(before: Outcome[], after: ProductionCommand[]) {
 }
 
 interface Props {
-  api: EpisodesApi; projectId: string; revision: string; selected: number[]; items: Episode[]; catalog?: ProductionCatalog; disabled: boolean;
+  api: EpisodesApi; workspaceId: string; projectId: string; revision: string; selected: number[]; items: Episode[]; catalog?: ProductionCatalog; disabled: boolean;
   storagePrefix: string; defaultTarget: string; onBusy: (value: boolean) => void; onRefresh: () => void;
   onClear: () => void; onInspect: (episode: number) => void;
 }
-export function EpisodeBatchActions({ api, projectId, revision, selected, items, catalog, disabled, storagePrefix, defaultTarget, onBusy, onRefresh, onClear, onInspect }: Props) {
+export function EpisodeBatchActions({ api, workspaceId, projectId, revision, selected, items, catalog, disabled, storagePrefix, defaultTarget, onBusy, onRefresh, onClear, onInspect }: Props) {
   const { t } = useEpisodeWorkflowTranslation();
   const { t: production } = useEpisodeProductionTranslation();
   const { t: handoff } = useEpisodeHandoffTranslation();
+  const { data: aiSettings } = useAiSettings(workspaceId, projectId);
   const id = useId();
   const [operation, setOperation] = useState<Operation>("storyboards");
   const [target, setTarget] = useState(() => sessionStorage.getItem(storagePrefix + ":target") || defaultTarget);
@@ -68,6 +97,13 @@ export function EpisodeBatchActions({ api, projectId, revision, selected, items,
   async function submit(execute: boolean) {
     if (latch.current || !canCheck || (execute && (!rows || !ready || report?.executed))) return;
     latch.current = true; setRun("checking"); onBusy(true); setNotice(undefined);
+    const choices = new Map((execute ? rows ?? [] : []).filter(row => row.status === "ready" && row.command.endpoint === "shots/actions").map(({ command }) => {
+      const target = batchShotTarget(command);
+      const key = actionChoiceKey(getSessionEpoch(), workspaceId, projectId, "storyboard", target);
+      const remembered = aiSettings?.actionChoices?.find(choice => choice.action === "storyboard" && choice.target === rememberedChoiceTarget(target));
+      const once = readActionChoice(key);
+      return [command.episode, { key, once, options: { ...remembered?.options, ...once } }];
+    }));
     try {
       const commands = await api.prepare(projectId, revision, selected, operation, destination);
       if (!mounted.current) return;
@@ -82,12 +118,21 @@ export function EpisodeBatchActions({ api, projectId, revision, selected, items,
         if (command.issue || command.existingId) continue;
         results[index] = { command, status: "running" };
         setReport({ key, rows: [...results], executed: true });
+        const choice = choices.get(command.episode);
+        if (choice) markPending(choice.key, true);
         try {
-          const response = await api.execute(projectId, command);
+          const response = await api.execute(projectId, command, choice?.options);
           const accepted = command.endpoint === "exports" ? response.delivery?.status === "succeeded" : Boolean(response.shots?.length);
           if (!accepted) throw new CreatorApiError(502, "INVALID_RESPONSE", "INVALID_RESPONSE");
+          if (choice) {
+            consumeActionChoice(choice.key, choice.once);
+            markPending(choice.key, false);
+          }
           results[index] = { command, status: "succeeded" };
-        } catch (reason) { results[index] = { command, status: "failed", error: errorCode(reason) }; }
+        } catch (reason) {
+          if (choice && !mayHaveBeenAccepted(reason)) markPending(choice.key, false);
+          results[index] = { command, status: "failed", error: errorCode(reason) };
+        }
         if (mounted.current) setReport({ key, rows: [...results], executed: true });
       }
       if (mounted.current) onRefresh();
@@ -113,7 +158,14 @@ export function EpisodeBatchActions({ api, projectId, revision, selected, items,
     {notice?.key === key && <p role="alert" className="text-sm text-amber-200">{notice.code === "checkedAgain" ? t("checkedAgain") : describe(notice.code)}</p>}
     {rows && <div className="space-y-3 border-t border-white/10 pt-3">
       {!report?.executed && <p role="status" className="flex flex-wrap gap-x-4 gap-y-1 text-sm"><span className="text-violet-200">{t("readyCount", { n: ready })}</span><span className="text-slate-400">{t("skippedCount", { n: rows.filter(item => item.status === "existing").length })}</span><span className="text-amber-200">{t("blockedCount", { n: rows.filter(item => item.status === "blocked").length })}</span></p>}
-      <ul className="max-h-64 divide-y divide-white/10 overflow-y-auto" aria-live="polite">{rows.map(({ command, status, error }) => <li key={command.episode} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2 text-sm"><div className="min-w-0"><span>{t("episode", { number: command.episode })} · {command.title}</span>{error && <p className="mt-1 text-xs text-amber-200">{describe(error, command.episode)}</p>}</div><span className="flex items-center gap-3 text-xs text-slate-300">{status === "ready" ? t("ready") : production(status)}{(status === "blocked" || status === "failed") && <button type="button" className="text-violet-200 underline underline-offset-4" disabled={Boolean(run)} onClick={() => onInspect(command.episode)}>{t("inspect")}</button>}</span></li>)}</ul>
+      <ul className="max-h-64 divide-y divide-white/10 overflow-y-auto" aria-live="polite">{rows.map(({ command, status, error }) => <li key={command.episode} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2 text-sm">
+        <div className="min-w-0"><span>{t("episode", { number: command.episode })} · {command.title}</span>{error && <p className="mt-1 text-xs text-amber-200">{describe(error, command.episode)}</p>}</div>
+        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+          {command.endpoint === "shots/actions" && status === "ready" && <BatchShotSettings workspaceId={workspaceId} projectId={projectId} command={command}
+            disabled={!canCheck || Boolean(run)} label={t("episode", { number: command.episode }) + " · " + command.title + " · " + t("batchShots")}/>}
+          {status === "ready" ? t("ready") : production(status)}
+          {(status === "blocked" || status === "failed") && <button type="button" className="text-violet-200 underline underline-offset-4" disabled={Boolean(run)} onClick={() => onInspect(command.episode)}>{t("inspect")}</button>}
+        </div></li>)}</ul>
       {ready > 0 && !report?.executed && <div className="flex flex-wrap items-center gap-3"><button type="button" className={button + " inline-flex items-center gap-2 bg-violet-200 font-semibold text-[#201335]"} disabled={!canCheck || Boolean(run)} onClick={() => void submit(true)}>{t(operation === "storyboards" ? "startShots" : "startPackages", { n: ready })}<ArrowRight size={14} aria-hidden="true" /></button>{operation === "storyboards" && <p className="text-xs text-amber-200">{t("charge")}</p>}</div>}
       {run === "running" && <p role="status" className="text-xs text-violet-200">{t("running")}</p>}
     </div>}

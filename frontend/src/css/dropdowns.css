@@ -1,0 +1,192 @@
+:root {
+  --xj-dropdown-control: #11141e;
+  --xj-dropdown-surface: #1b1d29;
+  --xj-dropdown-border: #414456;
+  --xj-dropdown-text: #ecedf5;
+  --xj-dropdown-muted: #a9aabd;
+  --xj-dropdown-hover: #292d3b;
+  --xj-dropdown-selected: #382b4e;
+  --xj-dropdown-accent: #e3d3ff;
+  --xj-dropdown-focus: #bd9cf4;
+  --xj-dropdown-radius: 10px;
+  --xj-dropdown-shadow: 0 12px 32px #0009, inset 0 1px 0 #ffffff08;
+}
+
+.app-shell select:not([multiple], [size]:not([size="1"])),
+.app-shell .xj-dropdown-trigger {
+  color: var(--xj-dropdown-text);
+  background-color: var(--xj-dropdown-control);
+  border-color: var(--xj-dropdown-border);
+  border-radius: 8px;
+  color-scheme: dark;
+  cursor: pointer;
+}
+
+.app-shell select:not([multiple], [size]:not([size="1"])):enabled:hover,
+.app-shell .xj-dropdown-trigger:not(:disabled, [aria-disabled="true"]):hover {
+  background-color: var(--xj-dropdown-hover);
+  border-color: var(--xj-dropdown-focus);
+}
+
+.app-shell .xj-dropdown-trigger[aria-expanded="true"],
+.app-shell details[open] > summary.xj-dropdown-trigger {
+  border-color: var(--xj-dropdown-focus);
+}
+
+.app-shell select:not([multiple], [size]:not([size="1"])):focus-visible,
+.app-shell .xj-dropdown-trigger:focus-visible {
+  outline: 2px solid var(--xj-dropdown-focus);
+  outline-offset: 2px;
+}
+
+.app-shell select:not([multiple], [size]:not([size="1"])):disabled,
+.app-shell .xj-dropdown-trigger:disabled {
+  cursor: not-allowed;
+}
+
+.app-shell select:not([multiple]) :is(option, optgroup) {
+  color: var(--xj-dropdown-text);
+  background-color: var(--xj-dropdown-surface);
+}
+
+.app-shell select:not([multiple]) option:disabled {
+  color: var(--xj-dropdown-muted);
+}
+
+.app-shell .xj-dropdown-panel {
+  max-inline-size: calc(100vw - 1rem);
+  border: 1px solid var(--xj-dropdown-border);
+  border-radius: var(--xj-dropdown-radius);
+  background: var(--xj-dropdown-surface);
+  color: var(--xj-dropdown-text);
+  box-shadow: var(--xj-dropdown-shadow);
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.app-shell .xj-dropdown-panel .xj-dropdown-option {
+  min-block-size: 2rem;
+  border-radius: 6px;
+}
+
+.app-shell .xj-dropdown-panel .xj-dropdown-option:where(:not(:disabled, [aria-disabled="true"])):is(:hover, [data-focus], [data-active="true"]) {
+  background-color: var(--xj-dropdown-hover);
+}
+
+.app-shell .xj-dropdown-panel .xj-dropdown-option:is([aria-selected="true"], [aria-current="true"], [aria-current="step"], [aria-pressed="true"], [aria-checked="true"], [data-selected]) {
+  background-color: var(--xj-dropdown-selected);
+  color: var(--xj-dropdown-accent);
+}
+
+.app-shell .xj-dropdown-panel .xj-dropdown-option:is(:focus-visible, [data-focus], [data-active="true"]):not(:disabled, [aria-disabled="true"]) {
+  outline: 1px solid var(--xj-dropdown-focus);
+  outline-offset: -1px;
+}
+
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  .app-shell select:not([multiple], [size]:not([size="1"])) {
+    appearance: base-select;
+    align-items: center;
+    gap: .65em;
+  }
+
+  .app-shell select:not([multiple], [size]:not([size="1"]))::picker(select) {
+    appearance: base-select;
+    inline-size: max-content;
+    min-inline-size: min(anchor-size(width), 32rem, calc(100vw - 1rem));
+    max-inline-size: min(32rem, calc(100vw - 1rem));
+    max-block-size: min(22rem, 55dvh);
+    margin-block: .35rem;
+    padding: .3rem;
+    overflow: auto;
+    border: 1px solid var(--xj-dropdown-border);
+    border-radius: var(--xj-dropdown-radius);
+    background: var(--xj-dropdown-surface);
+    color: var(--xj-dropdown-text);
+    box-shadow: var(--xj-dropdown-shadow);
+    font: inherit;
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+
+  .app-shell select:not([multiple], [size]:not([size="1"]))::picker-icon {
+    content: "";
+    flex: none;
+    inline-size: .45rem;
+    block-size: .45rem;
+    margin-inline-start: auto;
+    margin-inline-end: .15rem;
+    align-self: center;
+    border-right: 1.5px solid var(--xj-dropdown-muted);
+    border-bottom: 1.5px solid var(--xj-dropdown-muted);
+    transform: translateY(-2px) rotate(45deg);
+  }
+
+  .app-shell select:not([multiple], [size]:not([size="1"])):open {
+    border-color: var(--xj-dropdown-focus);
+  }
+
+  .app-shell select:not([multiple], [size]:not([size="1"])):open::picker-icon {
+    transform: translateY(1px) rotate(225deg);
+  }
+
+  .app-shell select:not([multiple], [size]:not([size="1"])) option {
+    min-block-size: 2.15rem;
+    padding: .48rem .6rem;
+    gap: .65rem;
+    align-items: center;
+    border-radius: 6px;
+    background: transparent;
+    line-height: 1.4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .app-shell select:not([multiple], [size]:not([size="1"])) option:checked {
+    background: var(--xj-dropdown-selected);
+    color: var(--xj-dropdown-accent);
+  }
+
+  .app-shell select:not([multiple], [size]:not([size="1"])) option:enabled:not(:checked):is(:hover, :focus) {
+    background: var(--xj-dropdown-hover);
+  }
+
+  .app-shell select:not([multiple], [size]:not([size="1"])) option:focus-visible {
+    outline: 1px solid var(--xj-dropdown-focus);
+    outline-offset: -1px;
+  }
+
+  .app-shell select:not([multiple], [size]:not([size="1"])) option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+    padding-inline-start: .55rem;
+    color: var(--xj-dropdown-accent);
+  }
+}
+
+@media (pointer: coarse) {
+  .app-shell select:not([multiple], [size]:not([size="1"])),
+  .app-shell select:not([multiple], [size]:not([size="1"])) option,
+  .app-shell .xj-dropdown-panel .xj-dropdown-option {
+    min-block-size: 2.75rem;
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --xj-dropdown-border: ButtonText;
+    --xj-dropdown-control: ButtonFace;
+    --xj-dropdown-surface: Canvas;
+    --xj-dropdown-text: CanvasText;
+    --xj-dropdown-hover: ButtonFace;
+    --xj-dropdown-muted: GrayText;
+    --xj-dropdown-focus: Highlight;
+    --xj-dropdown-selected: Highlight;
+    --xj-dropdown-accent: HighlightText;
+  }
+  .app-shell select:not([multiple], [size]:not([size="1"])) option:checked,
+  .app-shell .xj-dropdown-panel .xj-dropdown-option:is([aria-selected="true"], [aria-current="true"], [aria-current="step"], [aria-pressed="true"], [aria-checked="true"], [data-selected]) {
+    forced-color-adjust: none;
+  }
+}

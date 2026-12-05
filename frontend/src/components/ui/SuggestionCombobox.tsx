@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties, type FocusEventHandler } from "react";
 import {
   Combobox,
   ComboboxButton,
@@ -6,25 +6,28 @@ import {
   ComboboxOption,
   ComboboxOptions,
 } from "@headlessui/react";
-import { ChevronDown, X } from "lucide-react";
+import { Check, ChevronDown, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { DROPDOWN_PANEL_STYLE, ICON_BTN_CLS, INPUT_CLS } from "./darkroom-tokens";
+import { ICON_BTN_CLS, INPUT_CLS } from "./darkroom-tokens";
 
-export interface ModelComboboxProps {
+export interface SuggestionComboboxProps {
   id?: string;
   value: string;
   onChange: (value: string) => void;
-  options: string[];
+  options: readonly string[];
   placeholder?: string;
   name?: string;
   disabled?: boolean;
+  inputClassName?: string;
+  inputStyle?: CSSProperties;
+  onBlur?: FocusEventHandler<HTMLInputElement>;
   "aria-label"?: string;
   /** 显示清除按钮（在 value 非空时）。aria-label 通过 clearAriaLabel 提供。 */
   clearable?: boolean;
   clearAriaLabel?: string;
 }
 
-export function ModelCombobox({
+export function SuggestionCombobox({
   id,
   value,
   onChange,
@@ -32,10 +35,13 @@ export function ModelCombobox({
   placeholder,
   name,
   disabled,
+  inputClassName = INPUT_CLS,
+  inputStyle,
+  onBlur,
   "aria-label": ariaLabel,
   clearable,
   clearAriaLabel,
-}: ModelComboboxProps) {
+}: SuggestionComboboxProps) {
   const { t } = useTranslation("dashboard");
   const [query, setQuery] = useState("");
   const clearLabel = clearAriaLabel ?? t("clear_input");
@@ -58,6 +64,7 @@ export function ModelCombobox({
       }}
       immediate
       disabled={disabled}
+      onClose={() => setQuery("")}
     >
       <div className="relative">
         <ComboboxInput
@@ -67,7 +74,9 @@ export function ModelCombobox({
           placeholder={placeholder}
           autoComplete="off"
           spellCheck={false}
-          className={`${INPUT_CLS} ${rightPadding}`}
+          className={`${inputClassName} ${rightPadding}`}
+          style={inputStyle}
+          onBlur={onBlur}
           displayValue={(v: string | null) => v ?? ""}
           onChange={(e) => {
             const next = e.target.value;
@@ -93,25 +102,28 @@ export function ModelCombobox({
         )}
 
         <ComboboxButton
-          className={`absolute right-2 top-1/2 -translate-y-1/2 ${ICON_BTN_CLS}`}
+          className={`group absolute right-2 top-1/2 -translate-y-1/2 ${ICON_BTN_CLS}`}
           aria-label={t("toggle_options")}
         >
-          <ChevronDown className="h-4 w-4" />
+          <ChevronDown className="h-4 w-4 transition-transform group-aria-expanded:rotate-180" aria-hidden="true" />
         </ComboboxButton>
 
         {filtered.length > 0 && (
           <ComboboxOptions
-            anchor="bottom start"
-            className="z-50 mt-1 w-[var(--input-width)] max-h-60 overflow-auto rounded-[8px] border border-hairline py-1 shadow-xl backdrop-blur focus:outline-none"
-            style={DROPDOWN_PANEL_STYLE}
+            anchor={{ to: "bottom start", gap: 5, padding: 8 }}
+            modal={false}
+            className="xj-dropdown-panel z-50 w-[var(--input-width)] max-h-60 overflow-auto p-1 focus:outline-none"
           >
             {filtered.map((option) => (
               <ComboboxOption
                 key={option}
                 value={option}
-                className="cursor-pointer select-none px-3 py-2 text-[12.5px] text-text-2 data-[focus]:bg-accent-dim data-[focus]:text-text"
+                className="xj-dropdown-option flex cursor-pointer select-none items-center justify-between gap-2 px-2.5 py-1.5 text-[13px]"
               >
-                {option}
+                {({ selected }) => <>
+                  <span className="min-w-0 break-words">{option}</span>
+                  {selected && <Check size={14} className="shrink-0" aria-hidden="true" />}
+                </>}
               </ComboboxOption>
             ))}
           </ComboboxOptions>

@@ -1,9 +1,11 @@
+import { AssetStepContinue } from "@/xingjing_creator_projects/AssetStepContinue";
 import { paymentButton, usePaymentTranslation } from "@/xingjing_payments/i18n";
 import { PaymentsWorkspace } from "@/xingjing_payments/PaymentsWorkspace";
 import { VersionWorkspace } from "@/xingjing_versions/VersionWorkspace";
 import { useCallback, useMemo } from "react";
 import { useProductionHandoffTranslation } from "@/xingjing_assets_storyboard/handoff-i18n";
 import type { StoryboardView } from "@/xingjing_assets_storyboard/StoryboardWorkspace";
+import { activeAssetArtwork } from "@/xingjing_assets_storyboard/asset-artwork";
 import { EpisodeWorkspace } from "@/xingjing_creator_projects/EpisodeWorkspace";
 import { createEpisodesApi } from "@/xingjing_creator_projects/episodes-api";
 import { ScriptLibraryPage } from "@/xingjing_creator_projects/ScriptLibraryPage";
@@ -106,7 +108,7 @@ export function WorkspaceProjectsRoute({
       onNavigate={(target, projectId) => {
         const id = projectId ?? "_new";
         navigate(
-          `/app/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(id)}/${target}`,
+          `/app/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(id)}/${target === "control" ? "resume" : target}`,
         );
       }}
     />
@@ -270,10 +272,14 @@ function ProjectBusinessContent({
     if (nextProjectId === projectId) for (const key of ["scriptId", "scriptVersionId", "assetSnapshotId"]) { const value = complianceQuery.get(key); if (value && !query.has(key)) query.set(key, value); }
     navigate(`/app/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(nextProjectId)}/${path}${query.size ? `?${query}` : ""}`);
   };
+  const currentEpisode = projectFlow?.data.episodes.find(item => String(item.episode) === complianceQuery.get("episodeId"));
   const scriptPageProps = {
     api: creatorApi,
     projectId,
-    selectedScriptId: complianceQuery.get("scriptId") ?? undefined,
+    episodesApi,
+    episodeNumber: currentEpisode?.episode,
+    showDirectorTools: complianceQuery.get("directorTools") === "1",
+    selectedScriptId: complianceQuery.get("scriptId") ?? currentEpisode?.scriptId ?? undefined,
     selectedDirectorCandidateId: complianceQuery.get("directorCandidateId") ?? undefined,
     onNavigate: (target: string) => {
       if (projectFlow) projectFlow.go(target);
@@ -294,7 +300,7 @@ function ProjectBusinessContent({
           projectId={projectId === "_new" ? undefined : projectId}
           onDraftSaved={(id) => go(slug, id)}
           onBack={() => navigate(`/app/workspaces/${encodeURIComponent(workspaceId)}/projects`)}
-          onCreated={(id) => go("control", id)}
+          onCreated={(id) => go("resume", id)}
         />
       );
     case "project-control":
@@ -320,8 +326,9 @@ function ProjectBusinessContent({
       };
       if (complianceQuery.get("library") === "import") return <ScriptImportPage {...scriptPageProps} selectedScriptId={undefined}
         onReturnLibrary={() => change({ library: complianceQuery.get("backView"), backView: null })}
-        onDocumentSelected={(id, replace) => {
+        onDocumentSelected={(id, replace, candidateReady) => {
           const query = new URLSearchParams({ scriptId: id, library: "document" });
+          if (candidateReady) query.set("candidateScript", id);
           navigate(`/app/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/script-import?${query}`, { replace });
         }}/>;
       return <ScriptLibraryPage api={creatorApi} projectId={projectId} episodesApi={episodesApi} query={complianceQuery}
@@ -349,7 +356,7 @@ function ProjectBusinessContent({
       return (
         <GenerationWorkbench
           key={`${workspaceId}:${projectId}:${surface.view}:${sessionEpoch}`}
-          scope={{ workspaceId, projectId, projectName: projectFlow?.data.project.name }}
+          scope={{ workspaceId, projectId, projectName: projectFlow?.data.project.name, episodeId: surface.view === "tasks" ? undefined : currentEpisode?.episode }}
           view={surface.view}
           api={generationCenterApi}
           initialTaskId={complianceQuery.get("taskId") ?? undefined}
@@ -385,12 +392,12 @@ function ProjectBusinessContent({
     case "compliance-delivery":
       return (
         <>
-        <CoverReleaseLinks projectVersion={complianceQuery.get("projectVersion") ?? undefined} target={complianceQuery.get("target") ?? undefined} selectionId={complianceQuery.get("coverSelectionId") ?? undefined} />
+        {!(surface.pageId === "CR-031" && currentEpisode) && <CoverReleaseLinks projectVersion={complianceQuery.get("projectVersion") ?? undefined} target={complianceQuery.get("target") ?? undefined} selectionId={complianceQuery.get("coverSelectionId") ?? undefined} />}
         <ComplianceDeliveryPage
           pageId={surface.pageId}
           projectId={projectId}
-          projectVersion={complianceQuery.get("projectVersion") ?? undefined}
-          target={complianceQuery.get("target") ?? undefined}
+          projectVersion={surface.pageId === "CR-031" && currentEpisode ? currentEpisode.finalVersionId ?? undefined : complianceQuery.get("projectVersion") ?? currentEpisode?.finalVersionId ?? undefined}
+          target={complianceQuery.get("target") ?? (currentEpisode ? projectFlow?.data.project.targetPlatform : undefined)}
           coverSelectionId={complianceQuery.get("coverSelectionId") ?? undefined}
           api={complianceApi}
         />
@@ -412,11 +419,16 @@ function ProjectBusinessContent({
       );
     case "assets-storyboard": {
       const selectedEpisode = projectFlow?.data.episodes.find((episode) => String(episode.episode) === complianceQuery.get("episodeId"));
+      const fromEpisodeAssets = Boolean(selectedEpisode && complianceQuery.get("from") === "episode-assets");
+      const studioSurface = complianceQuery.get("view");
+      const referenceAsset = complianceQuery.get("referenceAsset");
+      const referenceVersion = complianceQuery.get("referenceVersion");
       const assetSourcePage = surface.pageId === "CR-027" || surface.pageId === "M04-ASSET-LIST";
       const smartPage = surface.pageId === "CR-103";
       const episodeSource = assetSourcePage && complianceQuery.has("episodeId");
       const staleBinding = selectedEpisode && (["scriptVersionId", "assetSnapshotId"] as const).some((key) => complianceQuery.has(key) && complianceQuery.get(key) !== (selectedEpisode[key] ?? ""));
-      if (staleBinding && !smartPage) return <section role="status" className="rounded-xl border border-amber-300/30 p-6"><p className="text-sm leading-7 text-amber-100">{handoff("staleBinding")}</p><button type="button" className="mt-4 rounded-lg border border-white/15 px-4 py-2 text-sm" onClick={() => go(`episodes?episodeId=${selectedEpisode.episode}`)}>{handoff("returnEpisodes")}</button></section>;
+      const studioPage = ["CR-104", "M05-SHOT-LIST"].includes(surface.pageId);
+      if (staleBinding && !smartPage && !(studioPage && studioSurface === "free")) return <section role="status" className="rounded-xl border border-amber-300/30 p-6"><p className="text-sm leading-7 text-amber-100">{handoff("staleBinding")}</p><button type="button" className="mt-4 rounded-lg border border-white/15 px-4 py-2 text-sm" onClick={() => go(`episodes?episodeId=${selectedEpisode.episode}`)}>{handoff("returnEpisodes")}</button></section>;
       const route = assetsStoryboardRouteExports.find(
         (candidate) => candidate.pageId === surface.pageId,
       );
@@ -438,15 +450,17 @@ function ProjectBusinessContent({
           | "market"
           | "market-detail",
         nextAssetId?: string,
+        productionOpen?: boolean,
       ) => {
         const encodedAsset = nextAssetId
           ? `/${encodeURIComponent(nextAssetId)}`
           : "";
+        const panel = productionOpen ? "?panel=production" : "";
         if (view === "extract") go("assets-extract");
         else if (view === "library") go("assets");
-        else if (view === "editor") go(`asset-editor${encodedAsset}`);
-        else if (view === "turnaround") go(`asset-turnaround${encodedAsset}`);
-        else if (view === "expressions") go(`asset-expressions${encodedAsset}`);
+        else if (view === "editor") go(`asset-editor${encodedAsset}${panel}`);
+        else if (view === "turnaround") go(`asset-turnaround${encodedAsset}${panel}`);
+        else if (view === "expressions") go(`asset-expressions${encodedAsset}${panel}`);
         else if (view === "market")
           navigate(
             `/app/workspaces/${encodeURIComponent(workspaceId)}/asset-market`,
@@ -466,22 +480,71 @@ function ProjectBusinessContent({
           workspaceId={workspaceId}
           projectId={projectId}
           assetId={assetId}
-          shotId={shotId}
+          shotId={shotId ?? complianceQuery.get("shotId") ?? undefined}
+          fromEpisodeAssets={fromEpisodeAssets}
+          preferredAsset={fromEpisodeAssets && referenceAsset && referenceVersion ? { id: referenceAsset, versionId: referenceVersion } : undefined}
+          studioSurface={studioSurface === "table" || studioSurface === "canvas" || studioSurface === "free" ? studioSurface : undefined}
+          productionOpen={complianceQuery.get("panel") === "production"}
+          onUpdateShotLocation={studioPage ? (board, shot, view, production, replace, resolvedEpisode) => {
+            const query = new URLSearchParams(complianceQuery);
+            if (!query.has("episodeId") && resolvedEpisode && projectFlow?.data.episodes.some(item => String(item.episode) === resolvedEpisode)) {
+              query.set("episodeId", resolvedEpisode);
+            }
+            if (shot !== (query.get("shotId") ?? undefined)) {
+              query.delete("referenceAsset");
+              query.delete("referenceVersion");
+            }
+            if (board) query.set("boardId", board); else query.delete("boardId");
+            query.delete("storyboardId");
+            if (shot) query.set("shotId", shot); else query.delete("shotId");
+            query.set("view", view);
+            if (production) query.set("panel", "production"); else query.delete("panel");
+            if (query.toString() === complianceQuery.toString()) return;
+            navigate(`/app/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/${slug}?${query}`, { replace: !!replace });
+          } : undefined}
           drawing={complianceQuery.get("drawing") ?? undefined}
-          boardId={complianceQuery.get("boardId") ?? undefined}
+          boardId={complianceQuery.get("boardId") ?? complianceQuery.get("storyboardId") ?? undefined}
           episodeId={complianceQuery.get("episodeId") ?? undefined}
           scriptVersionId={smartPage ? complianceQuery.get("scriptVersionId") ?? undefined : episodeSource ? selectedEpisode?.scriptVersionId || undefined : complianceQuery.get("scriptVersionId") ?? selectedEpisode?.scriptVersionId ?? undefined}
           scriptId={complianceQuery.get("scriptId") ?? undefined}
           episodeBindings={projectFlow?.data.episodes}
+          projectPermissions={projectFlow?.data.permissions}
+          episodeActions={selectedEpisode && projectFlow && projectId && <AssetStepContinue key={selectedEpisode.episode} api={episodesApi} episode={selectedEpisode} projectId={projectId} canBind={projectFlow.data.permissions.includes("project.manage")}
+            open={target => {
+              if (target === "next") projectFlow.refresh();
+              go(target === "episodes" ? "episodes" : target === "extract" ? "assets-extract"
+                : projectFlow.data.project.configuration?.generationMode === "reference_video" ? "generation/video"
+                : selectedEpisode.shots ? "storyboard?from=episode-assets" : "shots-smart?from=episode-assets");
+            }} />}
+          onOpenShot={projectFlow?.data.permissions.includes("shot.view") ? (boardId, targetShot, asset, impactEpisode) => {
+            if (impactEpisode) {
+              const query = new URLSearchParams({ boardId, shotId: targetShot, episodeId: impactEpisode, view: "table", panel: "production" });
+              navigate(`/app/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/storyboard?${query}`);
+              return;
+            }
+            if (!selectedEpisode) return;
+            const query = new URLSearchParams({ boardId, shotId: targetShot, from: "episode-assets" });
+            const referenceVersion = asset.type === "character" && asset.adoptedArtwork
+              ? activeAssetArtwork(asset, "image_generation")?.versionId : asset.currentVersionId;
+            const usesLinkedImage = Boolean(asset.metadata.continuityAnchorId) && asset.metadata.continuityImagePolicy !== "local";
+            if (referenceVersion && asset.type !== "voice" && !usesLinkedImage) {
+              query.set("referenceAsset", asset.id);
+              query.set("referenceVersion", referenceVersion);
+            }
+            go("storyboard?" + query.toString());
+          } : undefined}
           onReviewScripts={() => {
             const scriptId = complianceQuery.get("scriptId");
-            go(episodeSource ? "episodes" : scriptId ? `versions?${new URLSearchParams({ scriptId })}` : "versions");
+            go(episodeSource ? (selectedEpisode?.scriptId ? "source" : "script-import") : scriptId ? `versions?${new URLSearchParams({ scriptId })}` : "versions");
           }}
           assetSnapshotId={complianceQuery.get("assetSnapshotId") ?? (smartPage ? undefined : selectedEpisode?.assetSnapshotId ?? undefined)}
           onOpenSmart={(target, number) => {
-            if (projectFlow) { projectFlow.go(target, number); return; }
             const [path, raw] = target.split("?");
             const query = new URLSearchParams(raw);
+            if (smartPage && fromEpisodeAssets && path === "storyboard" && (!number || number === selectedEpisode?.episode)) {
+              query.set("from", "episode-assets");
+            }
+            if (projectFlow) { projectFlow.go(path + (query.size ? "?" + query.toString() : ""), number); return; }
             if (number) query.set("episodeId", String(number));
             navigate(`/app/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/${path}${query.size ? "?" + query.toString() : ""}`);
           }}

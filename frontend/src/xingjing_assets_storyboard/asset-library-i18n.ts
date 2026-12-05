@@ -2,6 +2,16 @@ import i18n from "@/i18n";
 import { useTranslation } from "react-i18next";
 
 const zh = {
+  adoptedVisual: "已采用造型 · v{{version}}",
+  loadingThumbnail: "加载造型预览中",
+  retryThumbnail: "{{name}}的预览暂不可用，点击重试",
+  openShotList: "查看{{name}}在本集引用的 {{count}} 个镜头",
+  shotListTitle: "{{name}}出场的镜头",
+  shotListLoading: "正在读取本集镜头…",
+  shotListFailed: "读取本集镜头失败。",
+  shotListEmpty: "当前集已没有镜头引用这项素材。",
+  unassignedScene: "未标明场次",
+  boardDetails: "故事板详情",
   pageSelect: "全选本页",
   clearSelection: "取消选择",
   registerMany: "批量登记授权",
@@ -153,6 +163,16 @@ const zh = {
 };
 
 const en: Record<keyof typeof zh, string> = {
+  adoptedVisual: "Adopted visual · v{{version}}",
+  loadingThumbnail: "Loading visual preview",
+  retryThumbnail: "Preview unavailable for {{name}}. Retry",
+  openShotList: "Show the {{count}} episode shots using {{name}}",
+  shotListTitle: "Shots featuring {{name}}",
+  shotListLoading: "Loading episode shots…",
+  shotListFailed: "Could not load episode shots.",
+  shotListEmpty: "No shots in this episode currently use this asset.",
+  unassignedScene: "Unspecified scene",
+  boardDetails: "Storyboard details",
   pageSelect: "Select this page",
   clearSelection: "Clear selection",
   registerMany: "Register permissions",
@@ -305,6 +325,16 @@ const en: Record<keyof typeof zh, string> = {
 };
 
 const vi: Record<keyof typeof zh, string> = {
+  adoptedVisual: "Tạo hình đã chọn · v{{version}}",
+  loadingThumbnail: "Đang tải ảnh xem trước",
+  retryThumbnail: "Không thể xem trước {{name}}. Thử lại",
+  openShotList: "Xem {{count}} cảnh quay dùng {{name}} trong tập này",
+  shotListTitle: "Cảnh quay có {{name}}",
+  shotListLoading: "Đang tải cảnh quay trong tập…",
+  shotListFailed: "Không thể tải cảnh quay trong tập.",
+  shotListEmpty: "Hiện chưa có cảnh quay nào trong tập dùng tài sản này.",
+  unassignedScene: "Chưa xác định phân cảnh",
+  boardDetails: "Chi tiết bảng phân cảnh",
   pageSelect: "Chọn cả trang",
   clearSelection: "Bỏ chọn",
   registerMany: "Đăng ký quyền hàng loạt",

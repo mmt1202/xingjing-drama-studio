@@ -1,0 +1,8 @@
+.xj-shot-impact { --board-accent: #d0b8f4; margin-block: 1rem; border: 1px solid #464254; border-radius: 12px; padding: 1rem; background: #181922; }
+.xj-shot-impact h3 { font-weight: 650; margin-bottom: .45rem; }
+.xj-shot-impact p, .xj-shot-impact li { color: #c3c6d2; font-size: .87rem; line-height: 1.65; }
+.xj-shot-impact button { color: #dfcbfa; border: 1px solid #4c465a; padding: .35rem .6rem; margin: .45rem .4rem 0 0; border-radius: 6px; }
+.xj-shot-impact ul { max-height: 20rem; overflow-y: auto; }
+.xj-shot-impact li { margin-top: .7rem; padding-top: .65rem; border-top: 1px solid #3d3b47; }
+.xj-shot-impact li > div { display: flex; gap: .4rem; flex-wrap: wrap; }
+.xj-shot-impact :is(input,button):focus-visible { outline: 2px solid #d5b9ff; outline-offset: 2px; }

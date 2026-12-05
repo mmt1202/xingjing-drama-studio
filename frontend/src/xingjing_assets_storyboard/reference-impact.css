@@ -1,0 +1,26 @@
+.xj-reference-impact { margin-top: 1.25rem; border-top: 1px solid var(--xj-border, #35363e); padding-top: .75rem; color: var(--xj-text, #eeeeef); }
+.xj-reference-impact button { cursor: pointer; }
+.xj-reference-impact button:disabled { cursor: default; opacity: .5; }
+.xj-impact-toggle, .xj-impact-summary, .xj-impact-line, .xj-impact-price, .xj-impact-list footer { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.xj-impact-toggle { width: 100%; text-align: start; padding: .6rem 0; }
+.xj-impact-toggle strong { flex: 1; font-size: .925rem; }
+.xj-impact-toggle span, .xj-reference-impact summary, .xj-impact-summary button { color: var(--xj-accent-text, #d2b8fa); font-size: .8rem; }
+.xj-impact-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.xj-impact-list { padding: .45rem 0; }
+.xj-impact-summary { justify-content: space-between; font-size: .8rem; }
+.xj-impact-summary button { display: inline-flex; align-items: center; gap: .35rem; }
+.xj-impact-list article { border-top: 1px solid var(--xj-border, #35363e); padding: .85rem 0; margin-top: .55rem; }
+.xj-impact-line { justify-content: space-between; }
+.xj-impact-line label { display: inline-flex; align-items: center; gap: .5rem; font-size: .87rem; }
+.xj-impact-line input { accent-color: #a878ef; width: 1.05rem; height: 1.05rem; }
+.xj-impact-list small, .xj-impact-list p, .xj-reference-impact [role="status"], .xj-impact-history figcaption { font-size: .79rem; line-height: 1.6; color: var(--xj-muted, #b8b9bf); }
+.xj-reference-impact summary { cursor: pointer; width: fit-content; }
+.xj-impact-list details { margin-top: .45rem; }
+.xj-impact-price { margin-top: .65rem; }
+.xj-impact-links { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: .45rem; color: var(--xj-accent-text, #d2b8fa); font-size: .8rem; }
+.xj-impact-history { display: grid; gap: .65rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr)); margin: .6rem 0; }
+.xj-impact-history figure { min-width: 0; margin: 0; }
+.xj-impact-history img, .xj-impact-history video { background: #131418; object-fit: contain; height: 7.5rem; width: 100%; border-radius: .5rem; }
+.xj-impact-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.xj-impact-list footer { border-top: 1px solid var(--xj-border, #35363e); padding-top: .75rem; justify-content: space-between; }
+.xj-reference-impact :focus-visible { outline: 2px solid var(--xj-accent-text, #d2b8fa); outline-offset: 3px; }

@@ -463,6 +463,7 @@ export default {
 
   // AgentCopilot
   'new_session': 'Phiên mới',
+  'assistant_workspace_failed': 'Chưa tải được không gian làm việc của phiên này. Hãy thử lại trước khi gửi.',
   'switch_session': 'Đổi phiên',
   'no_session': 'Không có phiên',
   'confirm_delete_session': 'Bạn có chắc muốn xóa phiên này? Thao tác không thể hoàn tác.',

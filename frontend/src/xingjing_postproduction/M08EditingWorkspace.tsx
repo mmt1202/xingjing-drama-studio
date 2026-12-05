@@ -2,6 +2,7 @@ import { SequentialPagination } from "@/components/ui/Pagination";
 import { useStudioText } from "@/xingjing_generation_audio/studio-i18n";
 import { useCallback, useEffect, useState } from "react";
 import { useOptionalProjectFlow, useProjectNavigationBlocker } from "@/xingjing_creator_projects/ProjectFlowShell";
+import { EpisodeTimeline } from "./EpisodeTimeline";
 
 import {
   EditingApiError,
@@ -108,7 +109,16 @@ function duration(ms: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-export function M08EditingWorkspace({
+export function M08EditingWorkspace(props: M08EditingWorkspaceProps) {
+  const flow = useOptionalProjectFlow();
+  const episode = flow?.data.episodes.find(item => String(item.episode) === props.initialEpisodeId);
+  if (episode && (!props.pageId || props.pageId === "CR-028"))
+    return <EpisodeTimeline key={[props.projectId,episode.episode,props.timelineId].join("/")} api={props.api} projectId={props.projectId} episode={episode}
+      timelineId={props.timelineId} manual={<ManualEditingWorkspace {...props}/>} />;
+  return <ManualEditingWorkspace {...props}/>;
+}
+
+function ManualEditingWorkspace({
   api,
   projectId,
   timelineId,
@@ -221,6 +231,9 @@ export function M08EditingWorkspace({
         api.getPreview(projectId, activeTimelineId),
         api.getTimeline(projectId, activeTimelineId),
       ]);
+      if (initialEpisodeId && (nextPreview.episode_id !== initialEpisodeId || nextSnapshot.episode_id !== initialEpisodeId)) {
+        setPreview(undefined); setSnapshot(undefined); setState("missing"); return;
+      }
       setPreview(nextPreview);
       setSnapshot(nextSnapshot);
       setOutputPolicy(nextSnapshot.output_policy);
@@ -236,7 +249,7 @@ export function M08EditingWorkspace({
       setError(cause);
       setState(stateFor(cause));
     }
-  }, [activeTimelineId, api, projectId, reloadList]);
+  }, [activeTimelineId, api, projectId, reloadList, initialEpisodeId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {

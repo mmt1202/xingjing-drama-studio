@@ -24,7 +24,7 @@ export function episodeMaterials(episode: Episode, items: Episode[], catalog: Pr
     assets: snapshots.find(item => item.id === binding.assetSnapshotId),
     final: finals.find(item => item.id === binding.finalVideoVersionId),
     shots: record?.boards.reduce((count, board) => count + board.shots, 0) ?? 0,
-    release: record?.deliveries.find(item => item.format === "publish_package" && item.status === "succeeded"),
+    release: record?.deliveries.find(item => item.format === "mp4" && item.status === "succeeded" && item.hasFile && item.versionId === binding.finalVideoVersionId),
   };
 }
 
@@ -42,20 +42,20 @@ export function episodeNextStep(
   const issue = record?.issue;
   if (binding.finalVideoVersionId && has("final.view") && !final) return { stage: "delivery", action: "fixFilm", permission: "project.manage" };
   if (final) {
-    if (record?.state === "package_ready") return { stage: "delivery", action: "openPackage", permission: "export.view" };
+    if (materials.release) return { stage: "delivery", action: "openPackage", permission: "export.view" };
     if (record?.state === "pending_review" || record?.state === "review_blocked") return { stage: "delivery", action: "review", permission: "compliance.view" };
     return { stage: "delivery", action: "deliver", permission: "export.view" };
   }
   if (finals.length) return { stage: "delivery", action: "useFilm", permission: "project.manage" };
   if (episode.videos.total > 0 && episode.videos.completed >= episode.videos.total) return { stage: "film", action: "editFilm", permission: "final.view" };
-  if (shots) return { stage: "film", action: referenceVideo ? "referenceVideo" : "makeShots", permission: referenceVideo ? "generation.view" : "shot.view" };
+  if (shots) return { stage: "shots", action: referenceVideo ? "referenceVideo" : "makeShots", permission: referenceVideo ? "generation.view" : "shot.view" };
   if (!has("script.view")) return { stage: "script", action: "restricted" };
   if (binding.scriptVersionId && !script) return { stage: "script", action: "fixScript", permission: "project.manage" };
   if (script) {
     if (!has("asset.view")) return { stage: "assets", action: "restricted" };
     if (issue === "EPISODE_ASSET_SNAPSHOT_MISMATCH" || (binding.assetSnapshotId && !assets)) return { stage: "assets", action: "fixAssets", permission: "project.manage" };
     if (!assets) return snapshots.length ? { stage: "assets", action: "useAssets", permission: "project.manage" } : { stage: "assets", action: "extract", permission: "asset.manage" };
-    return referenceVideo ? { stage: "film", action: "referenceVideo", permission: "generation.view" } : { stage: "shots", action: "planShots", permission: "shot.view" };
+    return referenceVideo ? { stage: "shots", action: "referenceVideo", permission: "generation.view" } : { stage: "shots", action: "planShots", permission: "shot.view" };
   }
   if (workingFinal) return { stage: "script", action: "useScript", permission: "project.manage" };
   if (episode.workingScript?.rangeMatches) return { stage: "script", action: episode.workingScript.validationState === "invalid" ? "parse" : "finalize", permission: "script.view" };

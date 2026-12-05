@@ -87,7 +87,7 @@ def create_audio_router(runtime: AudioRuntime) -> APIRouter:
         resource_type = request.query_params.get("resourceType", "")
         resource_id = request.query_params.get("resourceId", "").strip()
         if (
-            resource_type not in {"audio_track", "subtitle_track", "lip_sync_version"}
+            resource_type not in {"audio_track", "subtitle_track", "subtitle_cue", "lip_sync_version"}
             or not resource_id
             or len(resource_id) > 128
         ):
@@ -155,6 +155,7 @@ def create_audio_router(runtime: AudioRuntime) -> APIRouter:
                 },
             ),
             task_kind=_enum_query(request, "taskKind", {"audio", "subtitle", "lip_sync", "mix"}),
+            **({"resource_id": request.query_params["resourceId"]} if request.query_params.get("resourceId") else {}),
             query=_query_text(request, "q"),
             offset=offset,
             limit=limit,
@@ -217,6 +218,9 @@ def create_audio_router(runtime: AudioRuntime) -> APIRouter:
     async def audio_action(request: Request, project_id: str) -> JSONResponse:
         scope, context = await runtime.scope_for(request, project_id, "audio.manage")
         body = await _json_object(request)
+        if body.get("action") == "preview_cue_recording":
+            trace = await runtime.preview_recording_trace(scope, _text(body, "resourceId"), _approved_speech_text(body))
+            return _success(context.request_id, {"prompt": trace["prompt"], "trace": trace})
         key = _idempotency_key(request)
         result = await _dispatch_action(runtime, scope, context, body, key, request)
         return _success(context.request_id, {"result": jsonable_encoder(result)})
@@ -285,6 +289,8 @@ async def _dispatch_action(
             source_task_id=_optional_text(body, "sourceTaskId"),
             idempotency_key=idempotency_key,
         )
+    if action == "adopt_cue_recording":
+        return await runtime.adopt_cue_recording(scope, context, task_id=_text(body, "taskId"))
     if action == "create_lip_sync_version":
         return await runtime.create_lip_sync_version(
             scope,
@@ -344,6 +350,7 @@ async def _dispatch_action(
             idempotency_key=idempotency_key,
         )
     if action == "create_media_task":
+        speech = _approved_speech_text(body)
         return await runtime.create_media_task(
             scope,
             context,
@@ -356,6 +363,7 @@ async def _dispatch_action(
             ),
             budget_scope=_optional_budget_scope(body),
             idempotency_key=idempotency_key,
+            **({"approved_speech_text": speech} if isinstance(speech, str) else {}),
         )
     if action == "retry_media_task":
         return await runtime.retry_media_task(
@@ -384,6 +392,15 @@ async def _dispatch_action(
             idempotency_key=idempotency_key,
         )
     raise AudioHttpError("UNSUPPORTED_AUDIO_ACTION")
+
+
+def _approved_speech_text(body: Mapping[str, object]) -> str | None:
+    if "approvedSpeechText" not in body:
+        return None
+    value = body["approvedSpeechText"]
+    if not isinstance(value, str) or not value.strip() or len(value) > 4000:
+        raise AudioHttpError("AUDIO_CUE_TEXT_INVALID")
+    return value
 
 
 async def _json_object(request: Request) -> Mapping[str, object]:

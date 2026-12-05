@@ -27,7 +27,7 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function decodeEvent(block: string): SseEvent | null {
+export function decodeSseEvent(block: string): SseEvent | null {
   let id: string | null = null;
   let type = "message";
   const data: string[] = [];
@@ -71,7 +71,7 @@ export function createSseClient(options: SseClientOptions = {}) {
               const blocks = buffer.split(/\r?\n\r?\n/);
               buffer = blocks.pop() ?? "";
               for (const block of blocks) {
-                const event = decodeEvent(block);
+                const event = decodeSseEvent(block);
                 if (!event) continue;
                 if (event.id) {
                   cursor = event.id;

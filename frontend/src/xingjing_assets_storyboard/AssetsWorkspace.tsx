@@ -1,11 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useProductionText } from "./production-i18n";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAuthStore } from "@/stores/auth-store";
 import { getTokenForSession } from "@/utils/auth";
+import { useOptionalProjectFlow } from "@/xingjing_creator_projects/ProjectFlowShell";
+import { generationQuote } from "@/xingjing_generation_center/services";
+import { AiActionSettings, useActionAiOptions } from "@/xingjing_ai/AiActionSettings";
+import type { AiOptions } from "@/xingjing_ai/overrides";
 
 import { AssetLibrary, LIBRARY_PAGE_SIZE, recallLibrary, rememberLibrary, RightsSummary } from "./AssetLibrary";
 import { AssetPermissionDialog, type PermissionDraft } from "./AssetPermissionDialog";
 import { AssetProfileSuggestions, profileInput } from "./AssetProfileSuggestions";
+import { AssetChatHeading, FullTextField, ProfileCardFrame, SavedAssetCards, type ProfileCardKind } from "./AssetConversationCards";
+import { activeAssetArtwork } from "./asset-artwork";
+import type { ReviewPhase } from "./asset-review";
 import { AssetProfileLinks } from "./AssetProfileLinks";
+import { AssetContinuitySettings } from "./AssetContinuitySettings";
+import { AssetReferenceImpact } from "./AssetReferenceImpact";
 import { CharacterArtworkLink, AssetProfileHistory } from "./AssetProfilePanels";
 import { useAssetEditorTranslation } from "./editor-i18n";
 import "./asset-editor.css";
@@ -31,9 +41,9 @@ import { useDraftProtection } from "./useDraftProtection";
 import { clearProductionDraft, productionDraftSlot, type ProductionDraftScope } from "./draft-state";
 import { useRecoverableDraft } from "./useRecoverableDraft";
 import { DraftRecoveryNotice } from "./DraftRecoveryNotice";
-import { AssetImageBilling, AssetImageSubmitButton, AssetReferenceGeneration, assetHasReferenceImage } from "./AssetReferenceGeneration";
+import { AssetReferenceGeneration, ReferencePreview, type AssetReferenceWorkflow } from "./AssetReferenceGeneration";
 import { useAssetGenerationTranslation } from "./asset-generation-i18n";
-import { assetImageCapabilities, useAssetImageModels, type AssetImageCapability, type AssetImageControls } from "./asset-image-models";
+import { assetImageCapabilities, useAssetImageChoices, useAssetImageModels, type AssetImageCapability, type AssetImageControls } from "./asset-image-models";
 import { useAssetExtractionTranslation } from "./asset-extraction-i18n";
 import { FrozenScriptSelect, useFrozenScriptSource, type EpisodeScriptBinding, type FrozenScriptSource } from "./FrozenScriptSelect";
 import { ExtractionResults, extractionTypes, useExtractionLocation } from "./ExtractionResults";
@@ -46,19 +56,21 @@ export interface AssetsWorkspaceProps {
   readonly view?: AssetView;
   readonly assetId?: string;
   readonly initialDrawing?: "reference" | "sheet";
+  readonly productionOpen?: boolean;
   readonly projectName?: string;
   readonly api?: AssetsStoryboardPort;
-  readonly onNavigate?: (view: AssetView, assetId?: string) => void;
+  readonly onNavigate?: (view: AssetView, assetId?: string, productionOpen?: boolean) => void;
   readonly initialScriptVersionId?: string;
   readonly initialScriptId?: string;
   readonly episodeBindings?: readonly EpisodeScriptBinding[];
+  readonly episodeActions?: ReactNode;
+  readonly onOpenShot?: (boardId: string, shotId: string, asset: AssetItem, episodeId?: string) => void;
   readonly onReviewScripts?: () => void;
 }
 
 const assetTypeLabels: Record<AssetType, string> = { character: "角色", scene: "场景", prop: "道具", costume: "服装", voice: "声音" };
 const rightsLabels: Record<RightsStatus, string> = { missing: "缺少授权", pending: "待核验", verified: "已授权", expired: "已过期", blocked: "已阻断" };
-const viewTitles: Record<Exclude<AssetView, "extract" | "library" | "editor" | "turnaround">, [string, string]> = {
-  expressions: ["角色表情集", "从角色主版本派生表情资产，并保留来源与版本关系。"],
+const viewTitles: Record<Exclude<AssetView, "extract" | "library" | "editor" | "turnaround" | "expressions">, [string, string]> = {
   market: ["素材市场", "浏览可商用素材，核对许可范围后加入当前工作区资产库。"],
   "market-detail": ["素材详情", "查看素材预览、授权范围、价格、使用记录与项目引用。"],
 };
@@ -136,27 +148,33 @@ interface AssetSourceFormProps {
 function AssetExtraction({ source, episodes, onReview, canManage, busy, onRun, task, onLibrary, onOpenAsset, api, scope }: AssetSourceFormProps & {
   api: AssetsStoryboardPort;
   scope: WorkspaceProjectScope;
-  onRun: (version: string, types: AssetType[], interpretNarration: boolean) => Promise<AssetActionResult | undefined>;
+  onRun: (version: string, types: AssetType[], interpretNarration: boolean, options?: Readonly<Partial<AiOptions>>) => Promise<AssetActionResult | undefined>;
   task?: TaskReceipt;
   onLibrary: () => void;
   onOpenAsset: (id: string) => void;
 }) {
   const { t } = useAssetExtractionTranslation();
+  const choice = useActionAiOptions(scope.workspaceId, scope.projectId, "asset_description",
+    JSON.stringify([scope.episodeId, source.value, "extractAssets"]));
   const [types, setTypes] = useState<AssetType[]>(["character", "scene"]);
   const [narrationChoice, setNarrationChoice] = useState<{ version: string; enabled: boolean }>();
   const location = useExtractionLocation();
   const [completed, setCompleted] = useState<{ version: string; selection: string; result: AssetActionResult }>();
   const selectedTypes = extractionTypes.filter((kind) => types.includes(kind));
-  const reading = source.choices.find((item) => item.id === source.value)?.readingScript ?? false;
+  const script = source.choices.find((item) => item.id === source.value);
+  const reading = script?.readingScript ?? false;
   const includesPeopleOrPlaces = types.includes("character") || types.includes("scene");
   const interpretNarration = includesPeopleOrPlaces && (narrationChoice?.version === source.value ? narrationChoice.enabled : reading);
+  const usesModel = interpretNarration || selectedTypes.some(kind => kind === "prop" || kind === "costume" || kind === "voice");
   const needsNarration = reading && includesPeopleOrPlaces && !interpretNarration;
   const selection = JSON.stringify([source.value, selectedTypes, interpretNarration]);
   const result = completed?.selection === selection ? completed.result : undefined;
   async function submit() {
     if (!canManage || busy || !source.value || !selectedTypes.length || needsNarration || result) return;
-    const receipt = await onRun(source.value, selectedTypes, interpretNarration);
+    const options = usesModel ? choice.value : undefined;
+    const receipt = await onRun(source.value, selectedTypes, interpretNarration, options);
     if (receipt?.batch || receipt?.task) {
+      if (options) choice.consume(options);
       setCompleted({ version: source.value, selection, result: receipt });
       if (receipt.batch) location.select(receipt.batch.operationId);
     }
@@ -180,6 +198,8 @@ function AssetExtraction({ source, episodes, onReview, canManage, busy, onRun, t
     </fieldset>
     {!canManage ? <p className="mt-3 text-sm text-amber-200">{t("manageDenied")}</p> : null}
     <div className="mt-5 flex flex-wrap gap-3">
+      {usesModel && <AiActionSettings workspaceId={scope.workspaceId} projectId={scope.projectId} scopeKey={choice.key} kind="asset_description" label={[script?.title, t("submit")].filter(Boolean).join(" · ")}
+        value={choice.value} onChange={choice.setValue} disabled={!canManage || busy || !source.value}/>}
       <button type="button" className={primaryButton} disabled={!canManage || busy || !source.value || !types.length || needsNarration || Boolean(result)} onClick={() => void submit()}>{t(busy ? "busy" : "submit")}</button>
       <button type="button" className={button} onClick={onLibrary} disabled={busy}>{t("library")}</button>
     </div>
@@ -260,7 +280,7 @@ function rightsDraft(asset: AssetItem): RightsDraft {
   };
 }
 
-function AssetEditor({ asset, api, scope, canManage, busy, generation, task, ownerProject, conflict, marketDetail, onSave, onAction, onReload, onRebased, onDiscard, onRights, onDerivative, onDirty, draftScope }: {
+function AssetEditor({ asset, api, scope, canManage, busy, generation, task, ownerProject, conflict, marketDetail, openReference, referenceImpact, onSave, onSaveCard, onAction, onReload, onRebased, onDiscard, onRights, onDerivative, onDirty, draftScope }: {
   readonly api: AssetsStoryboardPort;
   readonly scope: WorkspaceProjectScope;
   readonly generation: AssetImageControls;
@@ -273,8 +293,11 @@ function AssetEditor({ asset, api, scope, canManage, busy, generation, task, own
   readonly draftScope: ProductionDraftScope;
   readonly conflict?: AssetsStoryboardApiError;
   readonly marketDetail: boolean;
+  readonly openReference: boolean;
+  readonly referenceImpact?: ReactNode;
   readonly onSave: (payload: Record<string, unknown>, version: number, openBoard: boolean, pendingRights?: RightsDraft) => Promise<void>;
-  readonly onAction: (action: string, payload: Record<string, unknown>, version: number) => void;
+  readonly onSaveCard: (payload: Record<string, unknown>, version: number) => Promise<AssetItem | undefined>;
+  readonly onAction: (action: string, payload: Record<string, unknown>, version: number, submissionKey?: string) => Promise<AssetActionResult | undefined>;
   readonly onReload: () => void;
   readonly onRebased: () => void;
   readonly onDiscard: () => void;
@@ -285,15 +308,28 @@ function AssetEditor({ asset, api, scope, canManage, busy, generation, task, own
   const { t: profile } = useAssetProfileTranslation();
   const { t: handoff } = useProductionHandoffTranslation();
   const [base, setBase] = useState(asset);
+  const [card, setCard] = useState<ProfileCardKind | null>(() => {
+    if (openReference) return "prompt";
+    if (!asset.description?.trim() && !profileDetails[asset.type].some(key => asset.metadata[key])) return "profile";
+    return asset.metadata.productionBrief ? null : "prompt";
+  });
+  const [mobilePane, setMobilePane] = useState<"chat" | "saved">("chat");
+  const [editingPrompt, setEditingPrompt] = useState(openReference);
+  const [cardRequest, setCardRequest] = useState(openReference ? 1 : 0);
+  function editCard(kind: ProfileCardKind, editText = true) {
+    if (kind === "prompt") setEditingPrompt(editText);
+    setMobilePane("chat");
+    setCard(kind);
+    setCardRequest(value => value + 1);
+  }
   const [name, setName] = useState(asset.name);
   const [description, setDescription] = useState(asset.description ?? "");
   const [metadata, setMetadata] = useState<Record<string, unknown>>(() => ({ ...asset.metadata }));
   const [rights, setRights] = useState(() => rightsDraft(asset));
   const [proofReselect, setProofReselect] = useState(false);
-  const detailBox = useRef<HTMLDetailsElement>(null);
   const [discarding, setDiscarding] = useState(false);
   const detailFields = profileDetails[asset.type];
-  const profileValues = { name, description, ...Object.fromEntries(detailFields.map((key) => [key, typeof metadata[key] === "string" ? metadata[key] : ""])) };
+  const profileValues: Record<string, string> = { name, description, ...Object.fromEntries(detailFields.map((key) => [key, typeof metadata[key] === "string" ? metadata[key] : ""])) };
   const profileChanged = name !== base.name || description !== (base.description ?? "") || JSON.stringify(metadata) !== JSON.stringify(base.metadata);
   const rightsChanged = proofReselect || JSON.stringify(rights) !== JSON.stringify(rightsDraft(base));
   const dirty = !marketDetail && (profileChanged || rightsChanged);
@@ -314,13 +350,13 @@ function AssetEditor({ asset, api, scope, canManage, busy, generation, task, own
   const hasConflict = Boolean(conflict) || stale;
   const currentVersion = asset.versions.find((version) => version.id === asset.currentVersionId);
   const linkField = asset.type === "character" ? "voiceAssetId" : "characterIds";
+  const profileProjectId = asset.projectId ?? scope.projectId;
 
   function applyProfile({ name: newName, description: newDescription, ...details }: Record<string, string>) {
     if (newName !== undefined) setName(newName);
     if (newDescription !== undefined) setDescription(newDescription);
     if (Object.keys(details).length) {
       setMetadata((previous) => ({ ...previous, ...details }));
-      if (detailBox.current) detailBox.current.open = true;
     }
   }
 
@@ -337,17 +373,84 @@ function AssetEditor({ asset, api, scope, canManage, busy, generation, task, own
 
   const hasText = Boolean(base.description?.trim() || detailFields.some((key) => typeof base.metadata[key] === "string" && base.metadata[key].trim()));
   const visualBlocked = dirty || Boolean(recovery.pending) || hasConflict;
+  const picture: AssetReferenceWorkflow | undefined = !marketDetail && !asset.jointSpeech && asset.type !== "voice"
+    ? { generation, ownerProject, canManage: canEdit, busy, draftBlocked: visualBlocked, task,
+      onGenerate: async (payload, key) => Boolean(await onAction("generateReferenceImage", payload, base.version, key)),
+      onAdopt: (generatedAssetId) => void onAction("adoptGenerationOutput", { generatedAssetId }, base.version) }
+    : undefined;
   const canSaveProfile = !blocked && !hasConflict && Boolean(name.trim()) && profileChanged;
-  const saveProfile = (openBoard = false) => {
-    if (canSaveProfile) void onSave({ name: name.trim(), description, metadata }, base.version, openBoard, rightsChanged ? rights : undefined);
-  };
-  return <div className="xj-profile">
+  const hasChat = editable && Boolean(profileProjectId);
+  const savedBrief = typeof asset.metadata.productionBrief === "string" ? asset.metadata.productionBrief : "";
+  const savedImage = activeAssetArtwork(asset, "image_generation")?.generatedAssetId;
+
+  async function persistCard(patch: { name?: string; description?: string; metadata: Record<string, unknown> }) {
+    if (blocked || hasConflict) return false;
+    const saved = await onSaveCard(patch, base.version);
+    if (!saved) return false;
+    setBase(saved);
+    if (patch.name !== undefined) setName(saved.name);
+    if (patch.description !== undefined) setDescription(saved.description ?? "");
+    setMetadata(current => {
+      const pendingFields = Object.entries(current).filter(([key, value]) =>
+        !Object.hasOwn(patch.metadata, key) && JSON.stringify(value) !== JSON.stringify(base.metadata[key]));
+      return { ...saved.metadata, ...Object.fromEntries(pendingFields) };
+    });
+    setCard(null);
+    setMobilePane("saved");
+    return true;
+  }
+
+  function saveCard(changes: Record<string, string>) {
+    const { name, description, ...metadata } = changes;
+    return persistCard({ ...(name !== undefined && { name }), ...(description !== undefined && { description }), metadata });
+  }
+
+  function saveProfile(openBoard = false) {
+    if (!canSaveProfile) return;
+    const changedFields = Object.entries(metadata).filter(([key, value]) =>
+      JSON.stringify(value) !== JSON.stringify(base.metadata[key]));
+    const patch = { name: name.trim(), description, metadata: Object.fromEntries(changedFields) };
+    if (hasChat && !openBoard && !rightsChanged) void persistCard(patch);
+    else void onSave(patch, base.version, openBoard, rightsChanged ? rights : undefined);
+  }
+  const profileFields = (
+    <fieldset className="xj-profile-fields" disabled={blocked}>
+        <legend className="sr-only">{t("basics")}</legend>
+        <label>{t(asset.type + "Name")}<input autoComplete="off" required maxLength={256} value={name} onChange={(event) => setName(event.target.value)} className={profileInput} /></label>
+        <FullTextField label={t(asset.type + "Brief")} maxLength={4000} value={description} placeholder={editable ? t(asset.type + "Example") : undefined} onChange={setDescription}/>
+        <div className="xj-profile-details">{detailFields.map(key => <FullTextField key={key} maxLength={4000} label={profile(profileLabel(asset.type, key))}
+          value={typeof metadata[key] === "string" ? metadata[key] : ""} onChange={value => setMetadata(current => ({ ...current, [key]: value }))}/>)}</div>
+        {!marketDetail && (asset.type === "character" || asset.type === "costume" || asset.type === "prop" || asset.type === "scene") &&
+        <details className="xj-profile-more"><summary>{t("remainingSettings")}</summary>
+          {!marketDetail && (asset.type === "character" || asset.type === "costume") && <AssetProfileLinks asset={asset} value={metadata[linkField]} api={api}
+            workspaceId={scope.workspaceId} onChange={(value) => setMetadata((current) => ({ ...current, [linkField]: value }))} />}
+        {!marketDetail && !asset.jointSpeech && profileProjectId && (asset.type === "character" || asset.type === "scene" || asset.type === "prop")
+          && <AssetContinuitySettings asset={asset} projectId={profileProjectId} workspaceId={scope.workspaceId}
+            api={api} metadata={metadata} onChange={(key, value) => setMetadata(current => ({ ...current, [key]: value }))}/>}
+        </details>}
+      </fieldset>
+  );
+  const profileActions = (
+    <div className="xj-profile-save">
+        <button type="button" className="xj-lib-primary" disabled={!canSaveProfile}
+          onClick={() => saveProfile()}>{profile(generation.activeAction === "updateAsset" ? "saving" : "save")}</button>
+        {dirty && <button type="button" className="xj-lib-textbtn" disabled={busy} onClick={() => setDiscarding(true)}>{t("discard")}</button>}
+        <span role="status">{!name.trim() ? t("required") : profileChanged ? profile("unsaved") : null}</span>
+      </div>
+  );
+  const profileCard = <ProfileCardFrame kind="profile" title={t(asset.type + "Title")} status={profileChanged ? profile("unsaved") : undefined}
+    actions={<>{profileActions}{!dirty && <button type="button" className="xj-lib-textbtn" onClick={() => setCard(null)}>{t("doneEditing")}</button>}</>}>{profileFields}</ProfileCardFrame>;
+  return <div className={hasChat ? "xj-profile xj-asset-workspace" : "xj-profile"} data-pane={mobilePane}>
+    {hasChat && <nav className="xj-asset-switcher" aria-label={t("generic")}>
+      <button type="button" aria-pressed={mobilePane === "chat"} onClick={() => setMobilePane("chat")}>{t("conversation")}</button>
+      <button type="button" aria-pressed={mobilePane === "saved"} onClick={() => setMobilePane("saved")}>{t("savedCards")}</button>
+    </nav>}
     <section className="xj-profile-main">
-      <header className="xj-profile-heading">
+      {hasChat ? <AssetChatHeading name={asset.name}/> : <header className="xj-profile-heading">
         <div><h2>{marketDetail ? asset.name : t("basics")}</h2>
           <p>{t(marketDetail ? "market" : !editable && !generation.pending ? "readOnly" : hasText ? "clean" : "first")}</p></div>
         {currentVersion && <span>{t("savedVersion", { number: currentVersion.versionNo })}</span>}
-      </header>
+      </header>}
       {recovery.pending && <DraftRecoveryNotice canResume={editable && recovery.canResume && recovery.pending.value.baseVersion === asset.version && recovery.pending.value.currentVersionId === asset.currentVersionId} busy={busy} value={recovery.pending}
         onResume={() => recovery.resume((value) => {
           if (value.baseVersion !== asset.version || value.currentVersionId !== asset.currentVersionId) return;
@@ -355,66 +458,33 @@ function AssetEditor({ asset, api, scope, canManage, busy, generation, task, own
         })} onDiscard={recovery.clear} />}
       {recovery.storageUnavailable && <p role="alert">{handoff("storageUnavailable")}</p>}
       {proofReselect && <p role="status">{handoff("proofReselect")}</p>}
-      {editable && <AssetProfileSuggestions key={base.version} asset={asset} scope={scope} api={api}
-        disabled={blocked || hasConflict} values={profileValues} onApply={applyProfile} />}
-      <fieldset className="xj-profile-fields" disabled={blocked}>
-        <legend className="sr-only">{t("basics")}</legend>
-        <label>{t(asset.type + "Name")}<input autoComplete="off" required value={name} onChange={(event) => setName(event.target.value)} className={profileInput} /></label>
-        <label>{t(asset.type + "Brief")}<textarea rows={3} value={description} placeholder={editable ? t(asset.type + "Example") : undefined}
-          onChange={(event) => setDescription(event.target.value)} className={profileInput} /></label>
-        <details ref={detailBox} className="xj-profile-more">
-          <summary>{t(asset.type + "More")}<span>{t("optional")}</span></summary>
-          <div className="xj-profile-details">{detailFields.map((key) => <label key={key}>{profile(profileLabel(asset.type, key))}
-            <textarea rows={2} value={typeof metadata[key] === "string" ? metadata[key] : ""} className={profileInput}
-              onChange={(event) => setMetadata((current) => ({ ...current, [key]: event.target.value }))} />
-          </label>)}</div>
-          {!marketDetail && (asset.type === "character" || asset.type === "costume") && <AssetProfileLinks asset={asset} value={metadata[linkField]} api={api}
-            workspaceId={scope.workspaceId} onChange={(value) => setMetadata((current) => ({ ...current, [linkField]: value }))} />}
-        </details>
-      </fieldset>
+      {editable && <AssetProfileSuggestions key={JSON.stringify([draftScope.actorId, draftScope.workspaceId, draftScope.projectId, asset.id, asset.version, base.version])}
+        asset={asset} scope={scope} draftScope={draftScope} api={api}
+        disabled={blocked || hasConflict} values={profileValues} onApply={fields => { applyProfile(fields); editCard("profile"); }} picture={picture}
+        workspace={hasChat ? { active: card, editingPrompt, openReference, openRequest: cardRequest, edit: editCard, close: () => setCard(null), profileCard, savedBrief, saveCard } : undefined}/>}
+      {!hasChat && <>{profileFields}{editable && profileActions}</>}
       {hasConflict && <section className="xj-profile-conflict" role="status"><h3>{t("updated")}</h3>
         <p>{t(stale ? "mergeHelp" : "changedHelp")}</p>
         <button type="button" className="xj-lib-btn" disabled={busy || Boolean(recovery.pending)} onClick={stale ? keepEditsOnLatest : onReload}>{t(stale ? "merge" : "readLatest")}</button>
       </section>}
-      {editable && <footer className="xj-profile-save">
-        <button type="button" className="xj-lib-primary" disabled={!canSaveProfile}
-          onClick={() => saveProfile()}>{profile(generation.activeAction === "updateAsset" ? "saving" : "save")}</button>
-        {dirty && <button type="button" className="xj-lib-textbtn" disabled={busy} onClick={() => setDiscarding(true)}>{t("discard")}</button>}
-        <span role="status">{!name.trim() ? t("required") : profileChanged ? profile("unsaved") : null}</span>
-      </footer>}
       {discarding && <ConfirmDialog open title={t("discardTitle")} detail={t("discardHelp")} confirmLabel={t("discard")} busy={busy}
         onCancel={() => setDiscarding(false)} onConfirm={onDiscard} />}
+      {!hasChat && referenceImpact}
     </section>
     <aside className="xj-profile-aside">
-      {marketDetail && <MarketReusePanel asset={asset} busy={busy} onCreate={(payload) => onAction("licenseMarketAsset", payload, base.version)} />}
+      {hasChat && <SavedAssetCards asset={asset} onEdit={editCard} artwork={savedImage && profileProjectId && asset.type !== "character" &&
+        <article><h3>{t("acceptedImages")}</h3><ReferencePreview source={`/api/v1/generation-assets/${encodeURIComponent(savedImage)}/content?projectId=${encodeURIComponent(profileProjectId)}`}
+          projectId={profileProjectId} workspaceId={scope.workspaceId} alt={t("alt", { name: asset.name })}/></article>}/>}
+      {hasChat && referenceImpact && <details className="xj-profile-history"><summary>{t("relatedShots")}</summary>{referenceImpact}</details>}
+      {marketDetail && <MarketReusePanel asset={asset} busy={busy} onCreate={(payload) => void onAction("licenseMarketAsset", payload, base.version)} />}
       {!marketDetail && asset.type === "character" && <CharacterArtworkLink asset={asset} workspaceId={scope.workspaceId} projectId={asset.projectId ?? scope.projectId}
         task={task} blocked={visualBlocked || busy} savingAllowed={canSaveProfile && !rightsChanged} onSaveAndOpen={() => saveProfile(true)} onOpen={onDerivative} />}
-      {!marketDetail && asset.type !== "character" && asset.type !== "voice" && <AssetReferenceGeneration profileEditor asset={asset}
-        generation={generation} ownerProject={ownerProject} canManage={canEdit} busy={busy} draftBlocked={visualBlocked} task={task}
-        onGenerate={() => onAction("generateReferenceImage", { sourceVersionId: base.currentVersionId }, base.version)}
-        onAdopt={(generatedAssetId) => onAction("adoptGenerationOutput", { generatedAssetId }, base.version)} />}
+      {!editable && picture && asset.type !== "character" && <AssetReferenceGeneration asset={asset} {...picture}/>}
       {!marketDetail && <RightsSummary asset={asset} editable={editable} disabled={busy || Boolean(recovery.pending) || profileChanged || hasConflict}
         onOpen={() => onRights(rightsChanged ? rights : undefined)} />}
-      <AssetProfileHistory asset={asset} canEdit={canEdit} busy={busy || hasConflict} dirty={dirty} onRestore={(versionId) => onAction("restoreVersion", { versionId }, base.version)} />
+      <AssetProfileHistory asset={asset} canEdit={canEdit} busy={busy || hasConflict} dirty={dirty} onRestore={(versionId) => void onAction("restoreVersion", { versionId }, base.version)} />
     </aside>
   </div>;
-}
-
-function CharacterExpressions({ asset, canManage, busy, generation, ownerProject, onRun, onGenerateReference, onAdopt, task }: { readonly generation: AssetImageControls; readonly asset?: AssetItem; readonly ownerProject: boolean; readonly canManage: boolean; readonly busy: boolean; readonly onRun: (payload: Record<string, unknown>) => void; readonly onGenerateReference: () => void; readonly onAdopt: (generatedAssetId: string) => void; readonly task?: TaskReceipt }) {
-  const [values, setValues] = useState("喜悦,愤怒,悲伤,惊讶");
-  const { t } = useAssetGenerationTranslation();
-  if (!asset) return <StatePanel title="未找到角色资产" detail="请从资产库选择一个角色后再进入此页面。" />;
-  const hasReference = assetHasReferenceImage(asset);
-  const action = "generateExpressions";
-  const available = generation.models.supports(assetImageCapabilities[action]);
-  return <section className={`${panel} max-w-4xl p-6`}><p className="text-xs text-[#8B5CF6]">角色稳定 ID</p><code className="text-xs text-[#7E8494]">{asset.id}</code><h2 className="mt-4 text-xl font-semibold">{asset.name}</h2>
-    {!hasReference ? <p role="status" className="mt-4 text-sm text-amber-200">{t("firstImage")}</p> : null}
-    <label className="mt-5 block text-sm">需要生成的表情（逗号分隔）<textarea rows={3} value={values} onChange={(event) => setValues(event.target.value)} className="mt-2 w-full rounded-[10px] border border-[#3A3F4E] bg-[#171922] p-3" /></label>
-    {hasReference && !available ? <p role="status" className="mt-3 text-sm text-amber-200">{t(generation.models.notice ?? "noDerivative")}</p> : null}
-    {hasReference ? <AssetImageBilling key={action + asset.id} generation={generation} capability={assetImageCapabilities[action]} /> : null}
-    <AssetImageSubmitButton asset={asset} task={task} capability={assetImageCapabilities[action]} className={`${primaryButton} mt-5`} disabled={!canManage || busy || generation.pending || !available || !hasReference || !values.trim()} onGenerate={() => onRun({ items: values.split(",").map((item) => item.trim()).filter(Boolean), sourceVersionId: asset.currentVersionId })}>{generation.activeAction === action ? t("submitting") : "生成表情集版本"}</AssetImageSubmitButton>
-    <AssetReferenceGeneration asset={asset} generation={generation} ownerProject={ownerProject} canManage={canManage} busy={busy} task={task} onGenerate={onGenerateReference} onAdopt={onAdopt} />
-  </section>;
 }
 
 export function AssetsWorkspace(props: AssetsWorkspaceProps) {
@@ -424,9 +494,12 @@ export function AssetsWorkspace(props: AssetsWorkspaceProps) {
   return <AssetWorkspaceSession key={scopeKey} {...props} api={api} sessionEpoch={sessionEpoch} />;
 }
 
-function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, api, onNavigate, initialScriptVersionId, initialScriptId, initialDrawing, episodeBindings, onReviewScripts, sessionEpoch }: AssetsWorkspaceProps & { api: AssetsStoryboardPort; sessionEpoch: string }) {
-  const [localNavigation, setLocalNavigation] = useState<{ readonly source: AssetView; readonly target: AssetView; readonly assetId?: string }>();
+function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, api, onNavigate, initialScriptVersionId, initialScriptId, initialDrawing, productionOpen, episodeBindings, onReviewScripts, episodeActions, onOpenShot, sessionEpoch }: AssetsWorkspaceProps & { api: AssetsStoryboardPort; sessionEpoch: string }) {
+  const projectFlow = useOptionalProjectFlow();
+  const [localNavigation, setLocalNavigation] = useState<{ readonly source: AssetView; readonly target: AssetView; readonly assetId?: string; readonly productionOpen?: boolean }>();
   const activeView = localNavigation?.source === view ? localNavigation.target : view;
+  const inProduction = (localNavigation?.source === view ? localNavigation.productionOpen : productionOpen) === true;
+  const artworkView = activeView === "turnaround" || activeView === "expressions";
   const targetAssetId = localNavigation?.source === view ? localNavigation.assetId ?? assetId : assetId;
   const detailView = ["editor", "turnaround", "expressions"].includes(activeView);
   const exactDetail = detailView && Boolean(targetAssetId) && typeof api.getAsset === "function";
@@ -437,6 +510,7 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
   const { t: handoff } = useProductionHandoffTranslation();
   const { t: generationText } = useAssetGenerationTranslation();
   const { t: turnText } = useTurnaroundTranslation();
+  const { t: castingText } = useProductionText();
   const { t: editorText } = useAssetEditorTranslation();
   const { t: extractionText } = useAssetExtractionTranslation();
   const [sourceError, setSourceError] = useState<{ message: string; requestId?: string; assetId?: string; creditCapability?: AssetImageCapability }>();
@@ -459,6 +533,7 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
   const [search, setSearch] = useState(""); const [type, setType] = useState<AssetType | "">(""); const [rights, setRights] = useState<RightsStatus | "">("");
   const [error, setError] = useState<unknown>(); const [forbidden, setForbidden] = useState<AssetsStoryboardApiError>(); const [conflict, setConflict] = useState<AssetsStoryboardApiError>();
   const [activeAction, setActiveAction] = useState<string>();
+  const receiptSequence = useRef(0);
   const busy = activeAction !== undefined;
   const [task, setTask] = useState<TaskReceipt>(); const [taskOwnerId, setTaskOwnerId] = useState<string>(); const [message, setMessage] = useState("");
   const load = useCallback(async (query = activeQuery, append = false, offset = libraryOffset, size = libraryPageSize) => {
@@ -517,20 +592,29 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
   }, [api, scope.workspaceId, scope.projectId, activeView, targetAssetId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!task) return;
-    const needsOutputs = task.status === "succeeded" && task.outputAssetIds === undefined;
-    if (!needsOutputs && !["queued", "running", "retrying", "cancelling"].includes(task.status)) return;
+    const needsDetail = (task.outputAssetIds === undefined || task.capability === "image_generation") && task.detailUnavailable !== false;
+    if (!needsDetail && !["queued", "running", "retrying", "cancelling"].includes(task.status)) return;
     const controller = new AbortController();
-    const refresh = () => {
+    const timer = window.setTimeout(() => {
       void api.getGenerationTask(scope, task, controller.signal)
-        .then((current) => { if (!controller.signal.aborted) setTask((previous) => previous?.taskId === task.taskId ? current : previous); })
+        .then((current) => {
+          if (controller.signal.aborted || current.taskId !== task.taskId) return;
+          setTask((previous) => {
+            if (previous?.taskId !== task.taskId) return previous;
+            if (taskOwnerId && current.creator?.sourceAssetId && current.creator.sourceAssetId !== taskOwnerId) return undefined;
+            return { ...current, submissionKey: task.submissionKey, detailUnavailable: false };
+          });
+        })
         .catch((cause) => {
-          if (!controller.signal.aborted) setError(cause);
+          if (controller.signal.aborted) return;
+          if (task.capability !== "image_generation") setError(cause);
+          setTask((previous) => previous?.taskId === task.taskId ? { ...previous, detailUnavailable: true } : previous);
         });
-    };
-    if (needsOutputs) { refresh(); return () => controller.abort(); }
-    const timer = window.setInterval(refresh, 2_000);
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [api, scope, task]);
+    }, needsDetail && !task.detailUnavailable ? 0 : 2_000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [api, scope, task, taskOwnerId]);
+  const impactPermissions = projectFlow && projectFlow.data.project.id === scope.projectId && projectFlow.data.workspaceId === scope.workspaceId
+    ? projectFlow.data.permissions : context?.permissions ?? [];
   const canManage = context?.permissions.includes("asset.manage") ?? false;
   const source = useFrozenScriptSource(api, scope, Boolean(context) && (activeView === "extract" || activeView === "library"), initialScriptVersionId, initialScriptId);
   const sourceProps = { source, episodes: episodeBindings, onReview: onReviewScripts, canManage: source.canManage ?? canManage, busy };
@@ -553,17 +637,32 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
   const projectId = scope.projectId ?? currentAsset?.projectId;
   const [historyReload, setHistoryReload] = useState(0);
   const [characterHistory, setCharacterHistory] = useState<{ key: string; state: "ready" | "failed" }>();
-  const fetchImageHistory = (activeView === "turnaround" || activeView === "editor") && Boolean(currentAsset && currentAsset.type !== "voice") && typeof api.getLatestCharacterImage === "function";
+  const fetchImageHistory = detailView && Boolean(currentAsset && currentAsset.type !== "voice") && typeof api.getLatestCharacterImage === "function";
   const historyKey = JSON.stringify([taskStorageKey, historyReload]);
-  const models = useAssetImageModels(api, scope.workspaceId, detailView && currentAsset && currentAsset.type !== "voice" ? projectId : undefined);
+  const choices = useAssetImageChoices({ ...scope, projectId }, currentAssetId);
+  const modelFor = (action: keyof typeof assetImageCapabilities) => pendingSubmission?.action === action
+    ? pendingSubmission.aiOptions?.model : choices[action].value.model;
+  const models = useAssetImageModels(api, scope.workspaceId, detailView && currentAsset && currentAsset.type !== "voice" ? projectId : undefined,
+    modelFor("generateReferenceImage"), modelFor("generateTurnaround"), modelFor("generateExpressions"));
   const assetError = sourceError?.assetId && sourceError.assetId === currentAssetId ? sourceError : undefined;
   const generation: AssetImageControls = {
-    models, activeAction, pending: Boolean(pendingSubmission),
+    models, choices, activeAction, pending: Boolean(pendingSubmission),
+    referenceSubmission: pendingSubmission?.action === "generateReferenceImage" ? {
+      key: pendingSubmission.idempotencyKey,
+      state: activeAction === "generateReferenceImage" ? "sending" : "unconfirmed",
+      sourceVersionId: typeof pendingSubmission.payload.sourceVersionId === "string" ? pendingSubmission.payload.sourceVersionId : undefined,
+      prompt: typeof pendingSubmission.payload.approvedPrompt === "string" ? pendingSubmission.payload.approvedPrompt : undefined,
+    } : undefined,
+    history: fetchImageHistory && (characterHistory?.key !== historyKey || characterHistory.state === "failed") ? {
+      state: characterHistory?.key === historyKey ? "failed" : "checking", retry: () => setHistoryReload((n) => n + 1),
+    } : undefined,
     rejection: assetError?.creditCapability ? undefined : assetError?.message,
     creditRejection: assetError?.creditCapability,
     getCreditBalance: api.getGenerationCreditBalance,
   };
   const assetRevision = currentAsset?.version;
+  const { consume: consumeRecovered } = useActionAiOptions(scope.workspaceId, projectId, "image",
+    JSON.stringify([pendingSubmission?.episodeId, pendingSubmission?.targetId, pendingSubmission?.action]));
   useEffect(() => {
     if (busy || !taskStorageKey || !projectId || !pendingSubmission || pendingSubmission.action === "adoptGenerationOutput" || !api.getAssetGenerationReceipt) return;
     const original = pendingSubmission;
@@ -571,7 +670,8 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
     if (typeof version !== "string") return;
     const controller = new AbortController();
     const lookupScope = { workspaceId: scope.workspaceId, projectId };
-    void api.getAssetGenerationReceipt(lookupScope, original.targetId, version, original.idempotencyKey, controller.signal).then(async (receipt) => {
+    const capability = assetImageCapabilities[pendingSubmission.action];
+    void api.getAssetGenerationReceipt(lookupScope, original.targetId, version, original.idempotencyKey, controller.signal).then((receipt) => {
       if (controller.signal.aborted) return;
       if (!receipt) {
         if (assetRevision !== undefined && original.version !== assetRevision) {
@@ -580,37 +680,49 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
         } else setReceiptCheck({ id: original.idempotencyKey, missing: true });
         return;
       }
-      const detail = await api.getGenerationTask(lookupScope, { ...receipt, sourceVersionId: version }, controller.signal);
-      if (controller.signal.aborted) return;
-      setTask(detail); setTaskOwnerId(original.targetId);
-      if (rememberAssetTask(taskStorageKey, { ...detail, projectId })) {
+      const recovered = { ...receipt, projectId, sourceVersionId: version, capability, submissionKey: original.idempotencyKey,
+        submittedPrompt: typeof original.payload.approvedPrompt === "string" ? original.payload.approvedPrompt : undefined };
+      if (original.aiOptions && original.episodeId !== undefined) consumeRecovered(original.aiOptions);
+      receiptSequence.current += 1;
+      setTask(recovered); setTaskOwnerId(original.targetId);
+      setCharacterHistory({ key: historyKey, state: "ready" });
+      if (rememberAssetTask(taskStorageKey, recovered)) {
         setTaskStorageUnavailable(!clearPendingAssetSubmission(taskStorageKey));
         setPendingRecovery({ key: taskStorageKey });
       } else setTaskStorageUnavailable(true);
     }).catch(() => { if (!controller.signal.aborted) setReceiptCheck({ id: original.idempotencyKey, missing: false }); });
     return () => controller.abort();
-  }, [api, assetRevision, busy, pendingSubmission, projectId, receiptRevision, scope.workspaceId, taskStorageKey]);
+  }, [api, assetRevision, busy, pendingSubmission, projectId, receiptRevision, scope.workspaceId, taskStorageKey, historyKey, consumeRecovered]);
   useEffect(() => {
     if (!taskStorageKey || !currentAssetId || !projectId) return;
     const retained = readAssetTask(taskStorageKey);
     if (!retained && !fetchImageHistory) return;
     const controller = new AbortController();
+    const sequence = receiptSequence.current;
+    const current = () => !controller.signal.aborted && receiptSequence.current === sequence;
     void Promise.resolve().then(async () => {
       if (controller.signal.aborted) return;
       const lookupScope = { workspaceId: scope.workspaceId, projectId };
       try {
-        const receipt = fetchImageHistory && api.getLatestCharacterImage
-          ? await api.getLatestCharacterImage(lookupScope, currentAssetId, controller.signal) : retained;
-        if (controller.signal.aborted) return;
-        setTaskOwnerId(currentAssetId);
-        setTask(receipt ?? undefined);
-        if (receipt) {
-          const latest = await api.getGenerationTask(lookupScope, receipt, controller.signal);
-          if (!controller.signal.aborted) setTask((previous) => previous?.taskId === receipt.taskId ? latest : previous);
+        let receipt: TaskReceipt | null | undefined;
+        let historyState: "ready" | "failed" = "ready";
+        const saved = retained?.projectId === projectId ? retained : undefined;
+        if (fetchImageHistory && api.getLatestCharacterImage) {
+          try { receipt = await api.getLatestCharacterImage(lookupScope, currentAssetId, controller.signal); }
+          catch (cause) {
+            if (!saved || isForbidden(cause) || !current()) throw cause;
+            historyState = "failed";
+          }
         }
-        if (fetchImageHistory && !controller.signal.aborted) setCharacterHistory({ key: historyKey, state: "ready" });
+        if (saved && (!fetchImageHistory || historyState === "failed")) receipt = await api.getGenerationTask(lookupScope, saved, controller.signal);
+        if (!current()) return;
+        const matchedReceipt = receipt && (!receipt.projectId || receipt.projectId === projectId)
+          && (!receipt.creator?.sourceAssetId || receipt.creator.sourceAssetId === currentAssetId) ? receipt : undefined;
+        setTaskOwnerId(currentAssetId);
+        setTask((previous) => matchedReceipt && previous?.taskId === matchedReceipt.taskId ? previous : matchedReceipt);
+        if (fetchImageHistory) setCharacterHistory({ key: historyKey, state: historyState });
       } catch (cause) {
-        if (controller.signal.aborted) return;
+        if (!current()) return;
         if (fetchImageHistory) setCharacterHistory({ key: historyKey, state: "failed" });
         else setError(cause);
       }
@@ -624,27 +736,32 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
     void Promise.resolve().then(() => { if (active) setTaskStorageUnavailable(!saved); });
     return () => { active = false; };
   }, [taskStorageKey, task, taskOwnerId, currentAsset, scope.projectId]);
-  const showView = (next: AssetView, id?: string) => {
+  const showView = (next: AssetView, id?: string, production?: boolean) => {
     if (!scope.projectId && (next === "turnaround" || next === "expressions")) {
-      setLocalNavigation({ source: view, target: next, assetId: id });
+      setLocalNavigation({ source: view, target: next, assetId: id, productionOpen: production });
     } else {
       setLocalNavigation(undefined);
-      if (onNavigate) onNavigate(next, id);
-      else setLocalNavigation({ source: view, target: next, assetId: id });
+      if (onNavigate) onNavigate(next, id, production);
+      else setLocalNavigation({ source: view, target: next, assetId: id, productionOpen: production });
     }
   };
-  const navigate = (next: AssetView, id?: string) => { if (protection.canNavigate()) showView(next, id); };
-  const run = async (action: string, payload: Record<string, unknown> = {}, target: Pick<AssetItem, "id" | "projectId"> & Partial<Pick<AssetItem, "version">> | undefined = currentAsset, version = target?.version, original?: PendingAssetSubmission) => {
+  const navigate = (next: AssetView, id?: string, production?: boolean) => { if (protection.canNavigate()) showView(next, id, production); };
+  const run = async (action: string, payload: Record<string, unknown> = {},
+    target: Pick<AssetItem, "id" | "projectId"> & Partial<Pick<AssetItem, "version">> | undefined = currentAsset, version = target?.version,
+    { original, submissionKey, aiOptions, keepEditor }: { keepEditor?: boolean; original?: PendingAssetSubmission; submissionKey?: string; aiOptions?: Readonly<Partial<AiOptions>> } = {}) => {
     if (operationLatch.current || pendingSubmission && original !== pendingSubmission && (!missingReceipt || isRecoverableAssetAction(action))) return;
     const ownerProjectId = !scope.projectId && target?.projectId ? { ownerProjectId: target.projectId } : {};
-    const commandPayload = original?.payload ?? { ...payload, ...ownerProjectId };
+    const expectedQuote = isRecoverableAssetAction(action) && action !== "adoptGenerationOutput"
+      ? generationQuote(models.offer(assetImageCapabilities[action])) : undefined;
+    const commandPayload = original?.payload ?? { ...payload, ...ownerProjectId, ...(expectedQuote ? { expectedQuote } : {}) };
     const storageKey = context && target ? assetTaskRecoveryKey(context.user.id, scope.workspaceId, scope.projectId ?? target.projectId ?? "", target.id, sessionEpoch) : undefined;
     let retained = original;
     if (isRecoverableAssetAction(action)) {
       if (!storageKey || !target || version === undefined || !Number.isSafeInteger(version) || version < 1) {
         setError(new Error(generationText("sourceMissing"))); return;
       }
-      retained ??= { action, payload: commandPayload, targetId: target.id, projectId: target.projectId, version, idempotencyKey: `asset-action:${crypto.randomUUID()}` };
+      retained ??= { action, payload: commandPayload, targetId: target.id, projectId: target.projectId, version, idempotencyKey: submissionKey ?? `asset-action:${crypto.randomUUID()}`,
+        ...(action === "adoptGenerationOutput" ? {} : { aiOptions: choices[action].value, episodeId: scope.episodeId ?? null }) };
       if (!rememberPendingAssetSubmission(storageKey, retained)) {
         setError(new Error(generationText("recoveryStorageUnavailable"))); return;
       }
@@ -652,11 +769,23 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
     }
     operationLatch.current = true; setActiveAction(action); setError(undefined); setSourceError(undefined); setConflict(undefined); setMessage("");
     try {
-      const result = await api.assetAction(scope, { action: action as never, targetId: retained?.targetId ?? target?.id, version: retained?.version ?? version, payload: commandPayload, ...(retained ? { idempotencyKey: retained.idempotencyKey } : {}) });
+      const result = await api.assetAction(scope, { action: action as never, targetId: retained?.targetId ?? target?.id, version: retained?.version ?? version, payload: commandPayload,
+        ...(retained ? { idempotencyKey: retained.idempotencyKey, aiOptions: retained.aiOptions } : { aiOptions }) });
       if (retained && (action === "adoptGenerationOutput" ? result.asset?.id !== retained.targetId : !result.task?.taskId)) throw new Error(generationText("uncertain"));
+      if (retained?.aiOptions && retained.action !== "adoptGenerationOutput" && retained.episodeId !== undefined) {
+        if (original) consumeRecovered(retained.aiOptions);
+        else choices[retained.action].consume(retained.aiOptions);
+      }
       let receiptSaved = true;
       if (result.task) {
-        const receipt = { ...result.task, projectId: result.task.projectId ?? scope.projectId ?? retained?.projectId ?? target?.projectId };
+        const receipt = { ...result.task, projectId: result.task.projectId ?? scope.projectId ?? retained?.projectId ?? target?.projectId,
+          ...(retained && retained.action !== "adoptGenerationOutput" ? {
+            capability: result.task.capability ?? assetImageCapabilities[retained.action],
+            submissionKey: retained.idempotencyKey,
+            sourceVersionId: result.task.sourceVersionId ?? (typeof retained.payload.sourceVersionId === "string" ? retained.payload.sourceVersionId : undefined),
+            submittedPrompt: typeof retained.payload.approvedPrompt === "string" ? retained.payload.approvedPrompt : result.task.submittedPrompt,
+          } : {}) };
+        receiptSequence.current += 1;
         setTask(receipt); setTaskOwnerId(retained?.targetId ?? target?.id);
         if (retained && storageKey) receiptSaved = rememberAssetTask(storageKey, receipt);
       }
@@ -664,9 +793,9 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
         if (receiptSaved) { const cleared = clearPendingAssetSubmission(storageKey); setPendingRecovery({ key: storageKey }); setTaskStorageUnavailable(!cleared); }
         else { setTaskStorageUnavailable(true); setMessage(generationText("receiptStorageUnavailable")); }
       }
-      if (result.asset && ["createAsset", "updateAsset", "createVersion", "saveRights", "restoreVersion", "setPrimaryVersion", "adoptGenerationOutput"].includes(action)) {
+      if (result.asset && !keepEditor && ["createAsset", "updateAsset", "createVersion", "saveRights", "restoreVersion", "setPrimaryVersion", "adoptGenerationOutput"].includes(action)) {
         if (context) clearProductionDraft(productionDraftSlot({ actorId: context.user.id, workspaceId: context.workspace.id, projectId: scope.projectId ?? result.asset.projectId ?? null }, "asset",
-          activeView === "turnaround" ? `turnaround:${result.asset.id}` : result.asset.id));
+          artworkView ? `turnaround:${result.asset.id}` : result.asset.id));
         setDraftReset((value) => value + 1); setDraftBlocked(false);
       }
       if (result.asset) {
@@ -680,7 +809,7 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
         if (restored) setMessage(editorText("restored", { number: restored.versionNo }));
       }
       else if (result.message && receiptSaved) setMessage(result.message);
-      await load();
+      if (!result.task || !retained || retained.action === "adoptGenerationOutput") await load();
       return result;
     } catch (cause) {
       const rejected = cause instanceof AssetsStoryboardApiError && typeof cause.details === "object" && cause.details !== null
@@ -689,11 +818,19 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
       if (retained && storageKey && !uncertain) { clearPendingAssetSubmission(storageKey); setPendingRecovery({ key: storageKey }); }
       if (retained && retained.action !== "adoptGenerationOutput" && cause instanceof AssetsStoryboardApiError && cause.code === "GENERATION_INSUFFICIENT_CREDITS") {
         setSourceError({ message: generationText("insufficient"), assetId: retained.targetId, creditCapability: assetImageCapabilities[retained.action] });
+      } else if (retained && cause instanceof AssetsStoryboardApiError && cause.code === "GENERATION_QUOTE_CHANGED") {
+        models.recheck();
+        setSourceError({ message: generationText("quoteChanged"), assetId: retained.targetId });
+      } else if (retained && cause instanceof AssetsStoryboardApiError && cause.code === "ASSET_GENERATION_PREVIEW_CHANGED") {
+        models.recheck();
+        setSourceError({ message: generationText("reviewChanged"), assetId: retained.targetId });
       } else if (retained && !uncertain && (rejected || cause instanceof AssetsStoryboardApiError && /^(MODEL_|GENERATION_(NATIVE_|MODEL_|PROVIDER_))/.test(cause.code))) {
         models.recheck();
         setSourceError({ message: generationText("notSubmitted"), assetId: target?.id, requestId: errorRequestId(cause) });
       } else if (retained && uncertain) {
         setReceiptCheck(undefined);
+      } else if (action === "resolveAppearance") {
+        setSourceError({ message: castingText(cause instanceof AssetsStoryboardApiError && cause.code === "EPISODE_CASTING_IN_USE" ? "castPinned" : "castRetry") });
       } else if (action === "extractAssets" || action === "createAsset") {
         const code = cause instanceof AssetsStoryboardApiError ? cause.code : "";
         const stale = code === "FROZEN_SCRIPT_VERSION_ID_INVALID" || code === "FROZEN_SCRIPT_VERSION_NOT_FOUND";
@@ -704,10 +841,18 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
       return undefined;
     } finally { operationLatch.current = false; setActiveAction(undefined); }
   };
-  const editorHeading = currentAsset
+  const ownerProject = !scope.projectId || currentAsset?.projectId === scope.projectId;
+  const openReference = inProduction && activeView === "editor" && canManage && ownerProject &&
+    Boolean(currentAsset && !currentAsset.jointSpeech && currentAsset.type !== "voice");
+  const editorHeading = openReference && currentAsset
+    ? [editorText("referenceTitle", { name: currentAsset.name }), editorText("referenceIntro")]
+    : currentAsset
     ? [currentAsset.name + " · " + editorText(currentAsset.type + "Title"), editorText(currentAsset.type + "Intro")]
     : [editorText("generic"), editorText("genericIntro")];
-  const title = activeView === "turnaround" ? [currentAsset ? turnText("title", { name: currentAsset.name }) : turnText("genericTitle"), turnText("intro")] : activeView === "library" ? [libraryText("title"), libraryText("intro")] : activeView === "editor" ? editorHeading : activeView === "extract" ? [extractionText("title"), extractionText("intro")] : viewTitles[activeView];
+  const jointSpeech = currentAsset?.jointSpeech;
+  const title = artworkView
+    ? [currentAsset ? turnText(jointSpeech ? "jointTitle" : "title", { name: currentAsset.name }) : turnText("genericTitle"), jointSpeech ? "" : turnText("intro")]
+    : activeView === "library" ? [libraryText("title"), libraryText("intro")] : activeView === "editor" ? editorHeading : activeView === "extract" ? [extractionText("title"), extractionText("intro")] : viewTitles[activeView];
   const currentError = error ?? (exactDetail && detail?.key === detailKey ? detail.error : undefined);
   if ((!context || !assets) && !forbidden && !error && !(exactDetail && detail?.key === detailKey && detail.error)) return <LoadingState />;
   if (forbidden) return <main className="min-h-full bg-[#07080C] p-6"><StatePanel title="没有资产查看权限" detail={libraryText("viewDenied")} requestId={forbidden.requestId} tone="danger" /></main>;
@@ -718,15 +863,15 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
   const pendingCapability = pendingSubmission && pendingSubmission.action !== "adoptGenerationOutput" ? assetImageCapabilities[pendingSubmission.action] : undefined;
   const actions = activeView === "library" && hasProjectContext && canManage
     ? <button type="button" className="xj-lib-primary" onClick={() => navigate("extract")}>{libraryText("extract")}</button>
-    : activeView === "turnaround" && currentAsset ? <button type="button" className={button} onClick={() => navigate("editor", currentAsset.id)}>{turnText("back")}</button>
-    : activeView === "editor" ? <button type="button" className={button} onClick={() => navigate("library")}>{libraryText("returnLibrary")}</button> : null;
+    : activeView === "editor" || (artworkView && inProduction) ? <button type="button" className={button} onClick={() => navigate("library")}>{libraryText("returnLibrary")}</button>
+    : artworkView && currentAsset ? <button type="button" className={button} onClick={() => navigate("editor", currentAsset.id)}>{turnText("back")}</button> : null;
   const episodeTitle = episodeBindings?.find((entry) => String(entry.episode) === scope.episodeId)?.title;
   const scopeTitle = scope.episodeId && hasProjectContext
     ? [libraryText("episode", { number: scope.episodeId }), episodeTitle].filter(Boolean).join(" · ")
     : libraryText(hasProjectContext ? "currentProject" : "workspace");
-  const openFromLibrary = (asset: AssetItem) => {
-    rememberLibrary(browseKey, { query: activeQuery, offset: libraryOffset, pageSize: libraryPageSize, focusAsset: asset.id });
-    navigate("editor", asset.id);
+  const openFromLibrary = (asset: AssetItem, artwork?: ReviewPhase) => {
+    const target = artwork === "turnaround" ? "turnaround" : artwork === "expression" ? "expressions" : "editor";
+    navigate(target, asset.id, artwork ? true : undefined);
   };
   const discardEdits = () => {
     if (currentAsset) clearProductionDraft(productionDraftSlot({ actorId: context.user.id, workspaceId: context.workspace.id, projectId: scope.projectId ?? currentAsset.projectId ?? null }, "asset", currentAsset.id));
@@ -735,9 +880,9 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
     setDiscardConfirm(false);
     setConflict(undefined);
   };
-  return <WorkspaceShell context={context} title={title[0]} description={title[1]} eyebrow="M04 · ASSET CONTINUITY" libraryHeader={activeView === "library" || activeView === "editor" || activeView === "turnaround"} projectName={projectName ?? context.project?.name} actions={actions}>
+  return <WorkspaceShell context={context} title={title[0]} description={title[1]} eyebrow="M04 · ASSET CONTINUITY" libraryHeader={activeView === "library" || activeView === "editor" || artworkView} projectName={projectName ?? context.project?.name} actions={actions}>
     {protection.navigationBlocked && <p role="status" className="mb-4 text-sm text-amber-200">{handoff("unsaved")}</p>}
-    {draftBlocked && activeView !== "turnaround" && activeView !== "editor" && <div className="mb-4">
+    {draftBlocked && !artworkView && activeView !== "editor" && <div className="mb-4">
       {discardConfirm ? <><p className="text-xs leading-6 text-amber-200">{handoff("discardConfirm")}</p>
         <button type="button" className={button + " mt-3"} disabled={busy} onClick={discardEdits}>{handoff("discard")}</button>
         <button type="button" className={button + " ml-2 mt-3"} disabled={busy} onClick={() => setDiscardConfirm(false)}>{handoff("keep")}</button></>
@@ -748,15 +893,31 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
     {pendingSubmission && !busy ? <section role="status" className="mb-4 rounded-xl border border-amber-400/30 p-4">
       <p className="text-sm leading-6 text-amber-200">{generationText(!pendingCapability ? "uncertain" : missingReceipt ? "receiptMissing" : receiptCheck?.id === pendingSubmission.idempotencyKey ? "receiptFailed" : "checkingReceipt")}</p>
       {pendingCapability ? <button type="button" className={button + " mt-3"} onClick={() => { setReceiptCheck(undefined); recheckReceipt((value) => value + 1); }}>{generationText("checkReceipt")}</button> : null}
-      {(!pendingCapability || missingReceipt && models.supports(pendingCapability)) ? <button type="button" className={button + " ml-2 mt-3"} disabled={draftBlocked} onClick={() => void run(pendingSubmission.action, pendingSubmission.payload, { id: pendingSubmission.targetId, projectId: pendingSubmission.projectId }, pendingSubmission.version, pendingSubmission)}>{generationText(pendingCapability ? "retryOriginal" : "recoverSubmission")}</button> : null}
+      {(!pendingCapability || missingReceipt && models.supports(pendingCapability)) ? <button type="button" className={button + " ml-2 mt-3"} disabled={draftBlocked} onClick={() => void run(pendingSubmission.action, pendingSubmission.payload, { id: pendingSubmission.targetId, projectId: pendingSubmission.projectId }, pendingSubmission.version, { original: pendingSubmission })}>{generationText(pendingCapability ? "retryOriginal" : "recoverSubmission")}</button> : null}
     </section> : null}
     {taskStorageUnavailable ? <p role="status" className="mb-4 text-xs text-amber-200">{handoff("storageUnavailable")}</p> : null}
     {sourceError && !sourceError.assetId && (activeView === "extract" || activeView === "library") ? <StatePanel title={extractionText("operationFailed")} detail={sourceError.message} requestId={sourceError.requestId} tone="danger" /> : null}
-    {activeView === "extract" ? <AssetExtraction {...sourceProps} api={api} scope={scope} task={taskOwnerId ? undefined : task} onLibrary={() => navigate("library")} onOpenAsset={(id) => navigate("editor", id)} onRun={(scriptVersionId, types, interpretNarration) => run("extractAssets", { scriptVersionId, assetTypes: types, ...(interpretNarration ? { interpretNarration } : {}) })} /> : null}
+    {activeView === "extract" ? <AssetExtraction {...sourceProps} api={api} scope={scope} task={taskOwnerId ? undefined : task} onLibrary={() => navigate("library")} onOpenAsset={(id) => navigate("editor", id)} onRun={(scriptVersionId, types, interpretNarration, options) =>
+      run("extractAssets", { scriptVersionId, assetTypes: types, ...(interpretNarration ? { interpretNarration } : {}) }, undefined, undefined, { aiOptions: options })} /> : null}
+    {activeView === "library" && episodeActions}
+    {(artworkView || activeView === "editor") && jointSpeech && <section className="xj-turn-panel mb-5">
+      <header><h2>{turnText("jointReuse")}</h2></header>
+      <div className="xj-turn-body">
+        <p>{turnText("jointHint")}</p>
+        <div className="xj-turn-choices">
+          {jointSpeech.map(({ name, assetId }) => assetId
+            ? <button type="button" key={name} onClick={() => navigate("turnaround", assetId)}>{turnText("jointOpen", { name })}</button>
+            : <span key={name}>{name}</span>)}
+        </div>
+      </div>
+    </section>}
     {activeView === "library" ? <AssetLibrary key={browseKey} scope={scope} api={api} actorId={context.user.id} onRefresh={() => void load()} scopeTitle={scopeTitle} episode={Boolean(scope.episodeId)} project={hasProjectContext} manage={canManage}
       onConfirm={async (action, payload) => (await run(action, payload, undefined, undefined))?.batch}
+      onCast={(asset, scriptVersionId, assetId) => void run("resolveAppearance", { scriptVersionId, assetId }, asset, asset.version)}
       ownerProject={scope.projectId} assets={assets} pageSize={libraryPageSize} total={libraryTotal} offset={libraryOffset} query={activeQuery}
-      loading={libraryLoading} busy={busy} restoreFocus={browse.focusAsset}
+      loading={libraryLoading} busy={busy} storageKey={browseKey}
+      onOpenShot={scope.episodeId && hasProjectContext && onOpenShot && context.permissions.includes("shot.view")
+        ? (boardId, shotId, asset) => { if (protection.canNavigate()) onOpenShot(boardId, shotId, asset); } : undefined}
       manual={hasProjectContext && canManage ? <ManualAssetCreate key={draftReset} {...sourceProps} onDirty={setDraftBlocked}
         onCreate={(payload) => void run("createAsset", payload, undefined, undefined)} /> : undefined}
       onApply={(query, offset, size = libraryPageSize) => {
@@ -784,11 +945,16 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
       {nextToken ? <button type="button" className={button + " mt-4"} onClick={() => void load(activeQuery, true)}>加载更多</button> : null}
     </> : null}
     {activeView === "editor" || activeView === "market-detail" ? currentAsset ? <AssetEditor
-      key={`${currentAsset.id}:${draftReset}`} api={api} scope={scope} generation={generation} asset={currentAsset}
+      key={`${currentAsset.id}:${draftReset}:${openReference}`} api={api} scope={scope} generation={generation} asset={currentAsset} openReference={openReference}
+      referenceImpact={activeView === "editor" && currentAsset.type !== "voice" && api.getReferenceImpact && currentAsset.projectId === scope.projectId && scope.projectId
+        && impactPermissions.includes("generation.view") && impactPermissions.includes("shot.view")
+        ? <AssetReferenceImpact api={api} scope={scope} asset={currentAsset}
+          onOpenShot={onOpenShot && (row => { if (protection.canNavigate()) onOpenShot(row.boardId, row.shotId, currentAsset, row.episodeId); })} canGenerate={!editingLocked && !draftBlocked && !busy
+          && impactPermissions.includes("shot.manage") && impactPermissions.includes("generation.manage")}/> : undefined}
       draftScope={{ actorId: context.user.id, workspaceId: context.workspace.id, projectId: scope.projectId ?? currentAsset.projectId ?? null }}
-      onDirty={setDraftBlocked} ownerProject={!scope.projectId || currentAsset.projectId === scope.projectId}
-      task={taskOwnerId === currentAsset.id ? task : undefined} canManage={canManage && !editingLocked}
-      busy={busy || Boolean(exactDetail && detail?.loading)} conflict={conflict} marketDetail={activeView === "market-detail"}
+      onDirty={setDraftBlocked} ownerProject={ownerProject}
+      task={taskOwnerId === currentAsset.id ? task : undefined} canManage={canManage}
+      busy={busy || editingLocked || Boolean(exactDetail && detail?.loading)} conflict={conflict} marketDetail={activeView === "market-detail"}
       onReload={() => void load().then((fresh) => { if (fresh) setConflict(undefined); })} onRebased={() => setConflict(undefined)} onDiscard={discardEdits}
       onSave={async (payload, version, openBoard, pendingRights) => {
         const startUrl = window.location.href;
@@ -797,17 +963,17 @@ function AssetWorkspaceSession({ scope, view = "library", assetId, projectName, 
         if (pendingRights) setPermission({ asset: saved.asset, seed: pendingRights });
         else if (openBoard) showView("turnaround", currentAsset.id);
       }}
-      onAction={(action, payload, version) => void run(action, payload, currentAsset, version)}
+      onSaveCard={async (payload, version) => (await run("updateAsset", payload, currentAsset, version, { keepEditor: true }))?.asset}
+      onAction={(action, payload, version, key) => run(action, payload, currentAsset, version, { submissionKey: key })}
       onRights={(seed) => setPermission({ asset: currentAsset, seed })} onDerivative={(next) => navigate(next, currentAsset.id)} />
       : <StatePanel title={generationText("detailFailed")} actionLabel={libraryText("returnLibrary")} onAction={() => navigate("library")} /> : null}
-    {activeView === "turnaround" ? currentAsset?.type === "character" ? <div className="xj-turn-wrap"><CharacterTurnaroundStudio key={JSON.stringify([context.user.id, scope.workspaceId, currentAsset.id])} api={api} asset={currentAsset} initialStage={initialDrawing}
-      scope={{ actorId: context.user.id, workspaceId: scope.workspaceId, projectId: projectId ?? null }} generation={generation} task={taskOwnerId === currentAsset.id ? task : undefined}
+    {artworkView ? currentAsset?.type === "character" ? <div className="xj-turn-wrap"><CharacterTurnaroundStudio key={JSON.stringify([context.user.id, scope.workspaceId, currentAsset.id, activeView])} api={api} asset={currentAsset} initialStage={activeView === "expressions" ? "expressions" : inProduction ? "sheet" : initialDrawing}
+      scope={{ actorId: context.user.id, workspaceId: scope.workspaceId, projectId: projectId ?? null, episodeId: scope.episodeId }} generation={generation} task={taskOwnerId === currentAsset.id ? task : undefined}
       historyState={!fetchImageHistory ? "ready" : characterHistory?.key === historyKey ? characterHistory.state : "checking"} reloadHistory={() => setHistoryReload((value) => value + 1)}
-      canEdit={canManage && (!scope.projectId || currentAsset.projectId === scope.projectId)} busy={busy} dirty={draftBlocked} reset={draftReset} conflict={Boolean(conflict)}
+      canEdit={canManage && (!scope.projectId || currentAsset.projectId === scope.projectId)} busy={busy || editingLocked || Boolean(exactDetail && detail?.loading)} dirty={draftBlocked} reset={draftReset} conflict={Boolean(conflict)}
       onDirty={setDraftBlocked} onReload={() => { setConflict(undefined); void load(); }} onSave={(payload, version) => void run("updateAsset", payload, currentAsset, version)}
-      onGenerate={(action, payload) => void run(action, payload)} onAdopt={(generatedAssetId) => void run("adoptGenerationOutput", { generatedAssetId })} /></div>
+      onGenerate={async (action, payload, key) => Boolean(await run(action, payload, currentAsset, currentAsset.version, { submissionKey: key }))} onAdopt={(generatedAssetId) => void run("adoptGenerationOutput", { generatedAssetId })} /></div>
       : <StatePanel title={turnText("unavailable")} actionLabel={turnText("library")} onAction={() => navigate("library")} /> : null}
-    {activeView === "expressions" ? <CharacterExpressions generation={generation} asset={currentAsset} ownerProject={!scope.projectId || currentAsset?.projectId === scope.projectId} canManage={canManage && !editingLocked} busy={busy || Boolean(exactDetail && detail?.loading)} task={taskOwnerId === currentAsset?.id ? task : undefined} onGenerateReference={() => void run("generateReferenceImage", { sourceVersionId: currentAsset?.currentVersionId })} onRun={(payload) => void run("generateExpressions", payload)} onAdopt={(generatedAssetId) => void run("adoptGenerationOutput", { generatedAssetId })} /> : null}
   </WorkspaceShell>;
 }
 

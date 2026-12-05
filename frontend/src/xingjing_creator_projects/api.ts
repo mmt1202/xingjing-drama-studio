@@ -1,6 +1,8 @@
+import type { AiSelection } from "@/xingjing_ai/overrides";
 import type { CreatorProjectsPort, ContentAiReadiness, PageResult, ProjectAction, ProjectDetail, ProjectSummary, ProjectSetupOptions, ScriptAction, ScriptActionResult, ScriptCatalogItem, ScriptDocument, ScriptRecognition, SessionContext } from "./types";
 import i18n from "@/i18n";
-import { createAuthenticatedFetcher } from "@/utils/auth";
+import type { ScriptSuggestion } from "./types";
+import { createAuthenticatedFetcher, getSessionEpoch } from "@/utils/auth";
 
 interface Envelope<T> { data: T; meta?: { requestId?: string; total?: number; page?: { nextToken?: string | null } } }
 interface ErrorEnvelope { error?: { code?: string; message?: string; retryable?: boolean; details?: Record<string, unknown> }; meta?: { requestId?: string } }
@@ -43,18 +45,36 @@ export function createCreatorProjectsApi({ fetcher: providedFetcher, workspaceId
     return { value: body.data, nextToken: body.meta?.page?.nextToken ?? null, total: body.meta?.total };
   }
 
-  const action = async <T>(path: string, name: ScriptAction | ProjectAction, payload: unknown, revision?: number, targetId?: string): Promise<T> => {
-    const body = JSON.stringify({ action: name, ...(targetId ? { targetId } : {}), payload: payload ?? {} });
+  const action = async <T>(path: string, name: ScriptAction | ProjectAction | "suggestPassage", payload: unknown, revision?: number, targetId?: string, aiOptions?: AiSelection): Promise<T> => {
+    const body = JSON.stringify({ action: name, ...(targetId ? { targetId } : {}), payload: payload ?? {}, ...(aiOptions && Object.keys(aiOptions).length ? { aiOptions } : {}) });
     const operation = `${path}:${revision ?? "new"}:${body}`;
-    const key = retryKeys.get(operation) ?? createId();
+    let storageKey: string | undefined;
+    let restored: string | null = null;
+    if (workspaceId && ["analyze", "suggestPassage", "rewrite", "generateDirector", "confirmProduction"].includes(name)) {
+      try {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(operation));
+        storageKey = `script-submission:${getSessionEpoch()}:${workspaceId}:${Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("")}`;
+        restored = sessionStorage.getItem(storageKey);
+      } catch { storageKey = undefined; }
+    }
+    const key = retryKeys.get(operation) ?? restored ?? createId();
     retryKeys.set(operation, key);
+    if (storageKey) {
+      try { sessionStorage.setItem(storageKey, key); } catch { /* The current page still retains the request key. */ }
+    }
+    const forget = () => {
+      retryKeys.delete(operation);
+      if (storageKey) {
+        try { sessionStorage.removeItem(storageKey); } catch { /* Browser storage may be unavailable. */ }
+      }
+    };
     try {
       const result = await request<T>(path, { method: "POST", body, headers: { "Idempotency-Key": key } }, revision);
-      retryKeys.delete(operation);
+      forget();
       return result.value;
     } catch (error) {
       // 可重试的网关/服务故障并不能证明服务端没有接受写入；复用原键才能安全恢复。
-      if (error instanceof CreatorApiError && !error.retryable && error.status !== 401 && error.status < 500 && error.code !== "CONTENT_AI_REQUEST_IN_PROGRESS") retryKeys.delete(operation);
+      if (error instanceof CreatorApiError && !error.retryable && error.status !== 401 && error.status < 500 && error.code !== "CONTENT_AI_REQUEST_IN_PROGRESS") forget();
       throw error;
     }
   };
@@ -83,7 +103,9 @@ export function createCreatorProjectsApi({ fetcher: providedFetcher, workspaceId
     },
     getProject: (id) => request<ProjectDetail>(`/projects/${encodeURIComponent(id)}`).then((r) => r.value),
     getProjectSetupOptions: () => request<ProjectSetupOptions>("/project-setup/options").then((r) => r.value),
-    getContentAiReadiness: (id, signal) => request<ContentAiReadiness>(`/projects/${encodeURIComponent(id)}/content-ai-readiness`, { signal }).then((r) => r.value),
+    getContentAiReadiness: (id, signal, kind = "script", aiOptions) => request<ContentAiReadiness>(
+      `/projects/${encodeURIComponent(id)}/content-ai-readiness?${new URLSearchParams({ taskKind: kind, ...aiOptions })}`, { signal, cache: "no-store" },
+    ).then((r) => r.value),
     projectAction: (id, name: ProjectAction, payload, version) => action(`/projects/${encodeURIComponent(id)}/actions`, name, payload, version),
     async listScriptCatalog(id, { query, offset, limit }, signal) {
       const params = new URLSearchParams({ q: query, offset: String(offset), limit: String(limit) });
@@ -129,9 +151,13 @@ export function createCreatorProjectsApi({ fetcher: providedFetcher, workspaceId
         throw error;
       }
     },
-    scriptAction: async (id, name: ScriptAction, payload, revision, targetId) => {
-      const result = await action<ScriptActionEnvelope>(`/projects/${encodeURIComponent(id)}/scripts/actions`, name, payload, revision, targetId);
-      if ("script" in result) return result.script;
+    suggestScriptPassage: async (id, scriptId, revision, paragraphId, aiOptions) => {
+      const result = await action<{ suggestion: ScriptSuggestion }>(`/projects/${encodeURIComponent(id)}/scripts/actions`, "suggestPassage", { paragraphId }, revision, scriptId, aiOptions);
+      return result.suggestion;
+    },
+    scriptAction: async (id, name: ScriptAction, payload, revision, targetId, aiOptions) => {
+      const result = await action<ScriptActionEnvelope>(`/projects/${encodeURIComponent(id)}/scripts/actions`, name, payload, revision, targetId, aiOptions);
+      if ("script" in result) return "candidateReady" in result && result.candidateReady === true ? { script: result.script, candidateReady: true } : result.script;
       if ("comparison" in result) return result.comparison;
       return result;
     },

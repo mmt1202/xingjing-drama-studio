@@ -435,10 +435,20 @@ class LocalFormalExportExecutor:
             cover=cover,
         )
 
-    def resolve_download(self, *, tenant_id: str, workspace_id: str, object_key: str) -> Path:
+    def resolve_download(
+        self,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+        object_key: str,
+        expected_digest: str | None = None,
+        expected_size: int | None = None,
+    ) -> Path:
         path = self._resolve_scoped(self._export_root, tenant_id, workspace_id, object_key)
         if not path.is_file():
             raise FormalExportArtifactError("FORMAL_EXPORT_OBJECT_NOT_FOUND")
+        if expected_digest is not None and _file_digest(path) != (expected_digest, expected_size):
+            raise FormalExportArtifactError("FINAL_VIDEO_DIGEST_MISMATCH")
         return path
 
     @staticmethod

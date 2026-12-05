@@ -2,6 +2,11 @@ import i18n from "@/i18n";
 import { useTranslation } from "react-i18next";
 
 const zh = {
+  discussImage: "把已采用的参考图加入创作资料",
+  reviewImage: "预览参考图提示词", reviewNext: "预览下一张参考图提示词",
+  reviewChanged: "本次制作输入已有变化，请重新预览提示词和参考图后再提交。",
+  imageInput: "本次参考图 · {{name}}{{version}}", savedImage: "已采用的图片 · {{name}}{{version}}",
+  quoteChanged: "出图报价已更新。请核对新费用后再提交。",
   restartTitle: "用已保存的设定重新出图？", restartConfirm: "确认生成新图",
   restartDetail: "将使用「{{name}}」最新保存的设定开始一次新制作。上一张仍可能出图，两次的结果和费用可在制作记录里分别查看。",
   askOwner: "可以请管理账单的成员核对预留或补充算力。",
@@ -32,11 +37,17 @@ const zh = {
   noDescription: "先在基本资料里写下想画的细节并保存，也可以让 AI 帮你起草。",
   voice: "声音资产使用音频制作流程，不生成图片参考。", sourceVersion: "使用主版本 v{{number}} 的已保存设定",
   preview: "{{name}} 的参考图", candidate: "{{name}} 的候选参考图 {{number}}", candidateTitle: "待采用的参考图候选", candidateHint: "生成完成不会自动替换主版本。采用后，后续制作将使用新资产版本。",
-  taskTitle: "参考图生成任务", adopt: "采用为参考图新版本", adopted: "已采用此候选", waiting: "任务处理中，请等待候选图片完成后采用。",
+  taskTitle: "参考图生成任务", adopt: "采用为参考图", adoptExpression: "采用为表情图", adopted: "当前采用", waiting: "任务处理中，请等待候选图片完成后采用。",
+  currentExpression: "当前采用的表情图",
   firstImage: "先生成并采用参考图", sourceMissing: "当前没有可用主版本，请先保存资产。", failure: "这次未能生成图片。你可以查看任务记录，稍后重试。",
 };
 type Copy = Record<keyof typeof zh, string>;
 const en: Copy = {
+  discussImage: "Add the adopted image to the creative brief",
+  reviewImage: "Preview reference image prompt", reviewNext: "Preview the next reference image prompt",
+  reviewChanged: "The production inputs have changed. Review the prompt and reference images again before submitting.",
+  imageInput: "Image input · {{name}}{{version}}", savedImage: "Adopted image · {{name}}{{version}}",
+  quoteChanged: "The image price has changed. Review the new cost before submitting.",
   restartTitle: "Generate again from the saved design?", restartConfirm: "Generate new image",
   restartDetail: "Start a new image using the latest saved design for {{name}}. The previous image may still arrive. Each attempt has its own result and charge in production history.",
   askOwner: "A billing manager can check reservations or add funds.",
@@ -67,10 +78,16 @@ const en: Copy = {
   noDescription: "Describe and save the details you want in the image in the profile. AI can help you draft them.",
   voice: "Voice assets use the audio workflow and do not generate image references.", sourceVersion: "Uses the saved settings from primary version v{{number}}",
   preview: "Reference image for {{name}}", candidate: "Reference candidate {{number}} for {{name}}", candidateTitle: "Reference candidates awaiting adoption", candidateHint: "Generation does not replace the primary version. Adopt a candidate to use its new asset version in production.",
-  taskTitle: "Reference image generation", adopt: "Adopt as new reference version", adopted: "Candidate adopted", waiting: "The task is processing. Wait for the image candidates before adopting.",
+  taskTitle: "Reference image generation", adopt: "Adopt as reference", adoptExpression: "Adopt as expressions", adopted: "Currently adopted", waiting: "The task is processing. Wait for the image candidates before adopting.",
+  currentExpression: "Current expression image",
   firstImage: "Generate and adopt a reference first", sourceMissing: "No primary version is available. Save the asset first.", failure: "The image could not be generated. Check the task record and try again later.",
 };
 const vi: Copy = {
+  discussImage: "Thêm ảnh đã áp dụng vào tư liệu sáng tác",
+  reviewImage: "Xem trước chỉ dẫn tạo ảnh tham chiếu", reviewNext: "Xem trước chỉ dẫn cho ảnh tham chiếu tiếp theo",
+  reviewChanged: "Đầu vào sản xuất đã thay đổi. Hãy xem lại chỉ dẫn và ảnh tham chiếu trước khi gửi.",
+  imageInput: "Ảnh được dùng · {{name}}{{version}}", savedImage: "Ảnh đã áp dụng · {{name}}{{version}}",
+  quoteChanged: "Báo giá tạo ảnh đã thay đổi. Hãy kiểm tra chi phí mới trước khi gửi.",
   restartTitle: "Tạo ảnh mới từ thiết kế đã lưu?", restartConfirm: "Xác nhận tạo ảnh mới",
   restartDetail: "Tạo ảnh mới theo thiết kế đã lưu gần nhất của {{name}}. Ảnh trước vẫn có thể hoàn tất. Hãy xem kết quả và chi phí từng lần trong lịch sử tạo ảnh.",
   askOwner: "Bạn có thể nhờ người quản lý thanh toán kiểm tra khoản tạm giữ hoặc nạp thêm.",
@@ -101,7 +118,8 @@ const vi: Copy = {
   noDescription: "Hãy ghi và lưu những chi tiết bạn muốn thể hiện trong ảnh ở phần hồ sơ. Bạn có thể nhờ AI viết nháp.",
   voice: "Tài sản giọng nói sử dụng quy trình âm thanh, không tạo ảnh tham chiếu.", sourceVersion: "Sử dụng thiết lập đã lưu từ phiên bản chính v{{number}}",
   preview: "Ảnh tham chiếu của {{name}}", candidate: "Ứng viên tham chiếu {{number}} của {{name}}", candidateTitle: "Ảnh tham chiếu chờ áp dụng", candidateHint: "Tạo ảnh không tự thay phiên bản chính. Áp dụng ứng viên để dùng phiên bản tài sản mới trong sản xuất.",
-  taskTitle: "Tác vụ tạo ảnh tham chiếu", adopt: "Áp dụng làm phiên bản tham chiếu mới", adopted: "Đã áp dụng ứng viên", waiting: "Tác vụ đang xử lý. Đợi ảnh hoàn tất trước khi áp dụng.",
+  taskTitle: "Tác vụ tạo ảnh tham chiếu", adopt: "Dùng làm ảnh tham chiếu", adoptExpression: "Dùng làm ảnh biểu cảm", adopted: "Đang sử dụng", waiting: "Tác vụ đang xử lý. Đợi ảnh hoàn tất trước khi áp dụng.",
+  currentExpression: "Ảnh biểu cảm đang sử dụng",
   firstImage: "Tạo và áp dụng ảnh tham chiếu trước", sourceMissing: "Chưa có phiên bản chính. Hãy lưu tài sản trước.", failure: "Chưa tạo được ảnh. Bạn có thể xem tác vụ và thử lại sau.",
 };
 for (const [language, resource] of Object.entries({ zh, en, vi })) i18n.addResourceBundle(language, "assetGeneration", resource, true, false);

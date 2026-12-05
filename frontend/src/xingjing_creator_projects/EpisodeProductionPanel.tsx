@@ -1,18 +1,17 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, BookOpen, Boxes, Check, ChevronDown, Clapperboard, Film, FolderOutput, ListVideo, RefreshCw, Settings2 } from "lucide-react";
+import { ArrowRight, Boxes, ChevronDown, Clapperboard, ListVideo, RefreshCw, Settings2 } from "lucide-react";
 import { episodeButton as button, episodeInput as input } from "./EpisodeDetails";
 import { EpisodeWorkingScriptAction } from "./EpisodeWorkingScriptPanel";
-import { episodeMaterials, episodeNextStep, episodeStages } from "./episode-workflow";
+import { episodeMaterials, episodeNextStep } from "./episode-workflow";
 import { useEpisodeWorkflowTranslation } from "./episode-workflow-i18n";
 import type { Episode, EpisodeProduction, EpisodesApi, EpisodesSnapshot, ProductionCatalog } from "./episodes-api";
 
-const icons = { script: BookOpen, assets: Boxes, shots: Clapperboard, film: Film, delivery: FolderOutput };
 const primary = "inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-violet-200 px-4 py-2 text-sm font-semibold text-[#201335] transition hover:bg-violet-100 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet-300 disabled:cursor-not-allowed disabled:opacity-50";
 const disclosure = "inline-flex min-h-10 items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-white/5 hover:text-white aria-expanded:bg-white/5 aria-expanded:text-violet-200 focus-visible:outline-2 focus-visible:outline-violet-300";
 const pages = {
-  importSource: "script-import", parse: "script-lab", finalize: "versions", extract: "assets-extract", planShots: "shots-smart",
+  importSource: "script-import", parse: "source", finalize: "source", extract: "assets-extract", planShots: "shots-smart",
   makeShots: "storyboard", referenceVideo: "generation/video", editFilm: "postproduction", review: "compliance",
-  deliver: "release-package", openPackage: "release-package", lockedInputs: "shots-smart",
+  deliver: "exports", openPackage: "exports", lockedInputs: "shots-smart",
 } as const;
 
 interface Props {
@@ -72,10 +71,6 @@ export function EpisodeProductionPanel({ api, projectId, data, items, current, c
     if (action in pages) open(pages[action as keyof typeof pages], action === "openPackage" && materials.release ? { target: materials.release.target } : {});
   }
   const binding = editable?.binding;
-  const completed = {
-    script: Boolean(materials?.script || materials?.workingFinal), assets: Boolean(materials?.assets),
-    shots: Boolean(materials?.shots), film: Boolean(materials?.final || materials?.finals.length), delivery: materials?.record?.state === "package_ready",
-  };
   return <section aria-labelledby={id + "-title"} className="overflow-hidden rounded-2xl border border-violet-300/20 bg-[#12141d]">
     <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 pt-5 sm:px-6">
       <div className="min-w-0"><p className="mb-1 flex items-center gap-2 text-xs font-medium text-violet-300"><Clapperboard size={15} aria-hidden="true" />{t("guide")}</p>
@@ -83,16 +78,7 @@ export function EpisodeProductionPanel({ api, projectId, data, items, current, c
       <button type="button" className={disclosure} disabled={disabled} onClick={onRefresh}><RefreshCw size={14} aria-hidden="true" />{t("reload")}</button>
     </header>
     {fresh && next && materials ? <>
-      <ol aria-label={t("stages")} className="mx-5 my-4 flex flex-wrap gap-x-1 gap-y-2 sm:mx-6">
-        {episodeStages.filter(stage => stage !== "shots" || !referenceVideo || completed.shots).map((stage, index) => {
-          const active = stage === next.stage, done = completed[stage], Icon = done ? Check : icons[stage];
-          return <li key={stage} aria-current={active ? "step" : undefined} className="flex items-center">
-            {index > 0 && <span aria-hidden="true" className="mx-1 hidden h-px w-4 bg-white/15 sm:inline-block" />}
-            <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium ${active ? "bg-violet-300/15 text-violet-200 ring-1 ring-inset ring-violet-300/30" : done ? "text-emerald-300" : "text-slate-400"}`}>
-              <Icon size={14} aria-hidden="true" />{t(stage)}{done && <span className="sr-only"> · {t("done")}</span>}</span>
-          </li>;
-        })}
-      </ol>
+
       <div className="mx-5 mb-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-violet-300/15 bg-violet-300/[.045] p-4 sm:mx-6">
         <div className="min-w-0 flex-1 basis-64"><h3 className="text-sm font-semibold text-violet-100">{t("next")} · {t(next.stage)}</h3>
           <p className="mt-1.5 text-sm leading-6 text-slate-300">{next.action === "useAssets" && materials.snapshots.length === 1

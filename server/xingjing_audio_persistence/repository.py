@@ -104,6 +104,27 @@ class AudioPostgresRepository:
     async def get_subtitle_track(self, scope: AudioScope, track_id: str) -> Mapping[str, Any]:
         return await self._get_scoped(subtitle_tracks, scope, track_id)
 
+    async def get_subtitle_cue(self, scope: AudioScope, reference: str) -> dict[str, Any]:
+        version_id, _, position = reference.rpartition(":")
+        if not version_id or not position.isascii() or not position.isdigit() or len(position) > 8:
+            raise AudioPersistenceNotFound("subtitle line was not found")
+        version = await self._get_scoped(subtitle_track_versions, scope, version_id)
+        track = await self.get_subtitle_track(scope, str(version["track_id"]))
+        payload = version.get("cues")
+        lines = payload.get("cues") if isinstance(payload, dict) else payload
+        index = int(position)
+        if not track.get("episode_number") or not isinstance(lines, list) or index >= len(lines):
+            raise AudioPersistenceNotFound("episode subtitle line was not found")
+        line = lines[index]
+        if not isinstance(line, dict) or not isinstance(line.get("text"), str) or not line["text"].strip():
+            raise AudioPersistenceNotFound("episode subtitle line has no saved speech")
+        return {
+            **line,
+            "episodeId": track["episode_number"],
+            "language": track["language"],
+            "subtitleVersionId": version_id,
+        }
+
     async def list_audio_tracks(
         self,
         scope: AudioScope,
@@ -561,11 +582,14 @@ class AudioPostgresRepository:
         *,
         status: str | None = None,
         task_kind: str | None = None,
+        resource_id: str | None = None,
         query: str | None = None,
         offset: int,
         limit: int,
     ) -> tuple[tuple[Mapping[str, Any], ...], int]:
         criteria = list(scope.criteria(generation_tasks))
+        if resource_id:
+            criteria.append(generation_tasks.c.resource_id == resource_id)
         titles = [
             select(table.c.title)
             .where(
@@ -783,6 +807,7 @@ class AudioPostgresRepository:
         timeout_at: datetime | None = None,
         budget_target: BudgetTarget | None = None,
         shared_scope_authorized: bool = False,
+        approved_speech_text: str | None = None,
     ) -> Mapping[str, Any]:
         deadline = timeout_at or datetime.now(UTC) + timedelta(hours=6)
         if (
@@ -800,6 +825,7 @@ class AudioPostgresRepository:
             "task_kind": task_kind,
             "resource_type": resource_type,
             "resource_id": resource_id,
+            **({"approved_speech_text": approved_speech_text} if approved_speech_text is not None else {}),
             "status": "pending",
             "created_by": actor_id,
             "idempotency_key": idempotency_key,
@@ -1456,6 +1482,9 @@ class AudioPostgresRepository:
                 raise AudioPersistenceNotFound("scoped video asset was not found")
 
     async def _assert_task_resource(self, scope: AudioScope, resource_type: str, resource_id: str) -> None:
+        if resource_type == "subtitle_cue":
+            await self.get_subtitle_cue(scope, resource_id)
+            return
         table = {
             "audio_track": audio_tracks,
             "subtitle_track": subtitle_tracks,

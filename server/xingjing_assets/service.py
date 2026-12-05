@@ -6,6 +6,13 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
+from .character_artwork import (
+    ARTWORK_ADOPTED_NOTE,
+    CHARACTER_ARTWORK_FIELD,
+    GENERATED_MEDIA_FIELDS,
+    character_artwork_capability,
+    character_artwork_for_versions,
+)
 from .contracts import (
     Asset,
     AssetKind,
@@ -16,7 +23,7 @@ from .contracts import (
     RightsEvidence,
     RightsStatus,
 )
-from .errors import AssetNotFound, CrossProjectReuseDenied
+from .errors import AssetNotFound, CrossProjectReuseDenied, VersionConflict
 from .ids import uuid7
 from .ports import AssetRepository, ShotImpactQuery
 
@@ -36,12 +43,13 @@ class AssetService:
         content: dict[str, Any],
         source: AssetSource,
         frozen_snapshot: FrozenScriptSnapshotRef,
+        asset_id: str | None = None,
     ) -> Asset:
         if frozen_snapshot.workspace_id != workspace_id or frozen_snapshot.project_id != owner_project_id:
             raise ValueError("frozen snapshot must belong to the asset workspace and owner project")
         version = self._version(sequence=1, content=content, change_note="initial")
         asset = Asset(
-            asset_id=uuid7(),
+            asset_id=asset_id or uuid7(),
             workspace_id=workspace_id,
             owner_project_id=owner_project_id,
             kind=kind,
@@ -78,6 +86,44 @@ class AssetService:
             change_note=change_note,
             derived_from_version_id=asset.current_version_id,
         )
+        return self._save_revision(asset, version, expected_revision=expected_revision, name=name)
+
+    def adopt_character_artwork(self, asset: Asset, *, expected_revision: int, media: dict[str, Any]) -> Asset:
+        capability = character_artwork_capability(media)
+        if asset.kind is not AssetKind.CHARACTER or capability is None or media.get("generatedMediaType") != "image":
+            raise ValueError("GENERATION_INPUT_ASSET_MEDIA_MISMATCH")
+        if asset.revision != expected_revision:
+            raise VersionConflict("VERSION_CONFLICT")
+        artworks = character_artwork_for_versions(asset.versions, asset.current_version_id)
+        output_id: str = media["generatedAssetId"]
+        if capability in artworks and artworks[capability]["generatedAssetId"] == output_id:
+            return asset
+        sequence = len(asset.versions) + 1
+        version_id = uuid7()
+        artworks[capability] = {
+            "generatedAssetId": output_id,
+            "versionId": version_id,
+            "versionNo": sequence,
+            "media": media,
+        }
+        content = {
+            key: value for key, value in asset.current_version.content.items() if key not in GENERATED_MEDIA_FIELDS
+        }
+        # Legacy consumers use the role's visual reference when one has been established.
+        content.update(artworks["image_generation"]["media"] if "image_generation" in artworks else media)
+        content[CHARACTER_ARTWORK_FIELD] = artworks
+        version = self._version(
+            sequence=sequence,
+            content=content,
+            change_note=ARTWORK_ADOPTED_NOTE,
+            derived_from_version_id=asset.current_version_id,
+            version_id=version_id,
+        )
+        return self._save_revision(asset, version, expected_revision=expected_revision)
+
+    def _save_revision(
+        self, asset: Asset, version: AssetVersion, *, expected_revision: int, name: str | None = None
+    ) -> Asset:
         changed = replace(
             asset,
             name=name.strip() if name is not None else asset.name,
@@ -176,11 +222,12 @@ class AssetService:
         content: dict[str, Any],
         change_note: str,
         derived_from_version_id: str | None = None,
+        version_id: str | None = None,
     ) -> AssetVersion:
         serialized = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
         detached_content: dict[str, Any] = json.loads(serialized)
         return AssetVersion(
-            version_id=uuid7(),
+            version_id=version_id or uuid7(),
             sequence=sequence,
             content=detached_content,
             content_sha256=hashlib.sha256(serialized).hexdigest(),

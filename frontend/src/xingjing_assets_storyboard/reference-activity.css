@@ -1,0 +1,25 @@
+.xj-ref-activity {
+  min-width: 0; padding: .85rem 1rem; margin-block-start: .8rem; border: 1px solid #454056;
+  border-radius: .75rem; background: #191823; color: #edeaf5; font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere;
+}
+.xj-ref-heading { display: flex; align-items: baseline; gap: .45rem; }
+.xj-ref-heading svg { color: #c4a9ef; align-self: center; flex-shrink: 0; }
+.xj-ref-heading h3 { font-size: .92rem; font-weight: 650; }
+.xj-ref-activity .xj-ref-source { margin-block: .2rem .65rem; color: #b7b4c5; font-size: .77rem; }
+.xj-ref-steps { margin: 0; padding: 0; list-style: none; }
+.xj-ref-steps li { display: flex; align-items: baseline; gap: .5rem; padding-block: .17rem; color: #c2bdcf; }
+.xj-ref-steps li svg { align-self: flex-start; flex-shrink: 0; margin-top: .18rem; }
+.xj-ref-steps .xj-ref-current { color: #ddcaff; }
+.xj-ref-steps .xj-ref-attention { color: #f7d292; }
+.xj-ref-steps strong { font-weight: 600; }
+.xj-ref-steps small { display: block; color: #b7b4c5; font-size: .77rem; margin-top: .15rem; }
+.xj-ref-percent { display: grid; gap: .2rem; margin: .45rem 0 .35rem 1.45rem; font-size: .77rem; }
+.xj-ref-percent progress { width: 100%; height: .35rem; accent-color: #bf9eef; }
+.xj-ref-basis { margin-block-start: .65rem; border-inline-start: 2px solid #75638b; padding-inline-start: .65rem; }
+.xj-ref-basis h4 { color: #d5c2ec; font-size: .78rem; font-weight: 600; }
+.xj-ref-activity .xj-ref-basis p { display: -webkit-box; margin-block-start: .15rem; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; color: #d8d5df; font-size: .85rem; line-height: 1.6; white-space: pre-line; }
+.xj-ref-activity details { margin-block-start: .55rem; border-top: 1px solid #393444; padding-block-start: .45rem; }
+.xj-ref-activity summary, .xj-ref-record { color: #d9c1ff; cursor: pointer; font-size: .8rem; }
+.xj-ref-activity details p { white-space: pre-wrap; max-height: 11rem; overflow-y: auto; margin-block-start: .35rem; color: #c6c0d1; }
+.xj-ref-record { display: inline-flex; gap: .25rem; align-items: center; min-height: 1.8rem; text-decoration: underline; text-underline-offset: 3px; }
+.xj-creative-footer .xj-ref-activity { margin-block-start: 0; }

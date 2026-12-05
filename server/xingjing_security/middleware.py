@@ -64,7 +64,7 @@ class _FixedWindowLimiter:
 
 
 class PlatformSecurityMiddleware:
-    """Fail-closed request limits and browser security headers for S07.
+    """Fail-closed request limits and browser security headers.
 
     HTTPS enforcement is opt-in for local development and mandatory in the
     production compose profile. Forwarded protocol headers are trusted only
@@ -174,7 +174,10 @@ class PlatformSecurityMiddleware:
                 message = request_messages[message_index]
                 message_index += 1
                 return message
-            return {"type": "http.disconnect"}
+            if request_messages[-1]["type"] == "http.disconnect":
+                return request_messages[-1]
+            # A complete request body can be followed by a long-lived response.
+            return await receive()
 
         async def secured_send(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -242,7 +245,10 @@ class PlatformSecurityMiddleware:
             **(headers or {}),
         }
         response = JSONResponse(
-            {"error": {"code": code, "message": code, "retryable": False, "details": {}}, "meta": {"requestId": request_id}},
+            {
+                "error": {"code": code, "message": code, "retryable": False, "details": {}},
+                "meta": {"requestId": request_id},
+            },
             status_code=status_code,
             headers=response_headers,
         )

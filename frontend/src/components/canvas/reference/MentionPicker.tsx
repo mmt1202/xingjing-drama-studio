@@ -194,8 +194,8 @@ export function MentionPicker({
       sideOffset={4}
       maxHeight={288}
       width="w-64"
-      backgroundColor="rgb(3 7 18)" // gray-950
-      className="overflow-hidden rounded-md border border-gray-800 shadow-xl"
+      backgroundColor="var(--xj-dropdown-surface)"
+      className="xj-dropdown-panel overflow-hidden"
     >
       <div
         id={listboxId ?? MENTION_PICKER_DEFAULT_ID}
@@ -285,9 +285,7 @@ export function MentionPicker({
                         }}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => onSelect({ type: kind, name: item.name })}
-                        className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors focus-visible:ring-1 focus-visible:ring-indigo-400 focus-visible:outline-none ${
-                          active ? "bg-indigo-500/15 text-indigo-200" : "text-gray-300 hover:bg-gray-900"
-                        }`}
+                        className="xj-dropdown-option flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors focus-visible:ring-1 focus-visible:ring-[var(--xj-dropdown-focus)]"
                       >
                         {thumbUrl ? (
                           <img

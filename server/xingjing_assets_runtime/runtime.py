@@ -23,6 +23,8 @@ from server.xingjing_assets_persistence.production import AssetProductionOrders,
 from server.xingjing_content.recognition import is_reading_script
 from server.xingjing_content_persistence.repository import ScriptRow, ScriptVersionRow
 from server.xingjing_generation import GenerationRequest, GenerationTask
+from server.xingjing_generation.contracts import TaskStatus
+from server.xingjing_generation.creative_trace import CreativeTrace
 from server.xingjing_generation_persistence import GeneratedAsset
 from server.xingjing_identity_context import (
     PlatformSessionGateway,
@@ -35,6 +37,9 @@ from server.xingjing_storyboard_persistence import SqlAlchemyStoryboardRepositor
 SessionFactory = Callable[[], Session]
 TrustedContextResolver = Callable[[Request], Awaitable[TrustedWorkspaceContext]]
 GenerationSubmitter = Callable[..., Awaitable[GenerationTask]]
+GenerationTraceDescriber = Callable[
+    [TrustedWorkspaceContext, GenerationRequest, CreativeTrace], Awaitable[CreativeTrace]
+]
 GenerationAssetResolver = Callable[..., Awaitable[tuple[GeneratedAsset, str]]]
 GenerationTaskResolver = Callable[..., Awaitable[GenerationTask]]
 ImageProgressReader = Callable[[TrustedWorkspaceContext, str, list[str]], Awaitable[dict[str, dict]]]
@@ -111,6 +116,7 @@ class AssetRuntime:
         session_factory: SessionFactory | None,
         context_resolver: TrustedContextResolver | None,
         generation_submitter: GenerationSubmitter | None = None,
+        generation_trace_describer: GenerationTraceDescriber | None = None,
         generation_asset_resolver: GenerationAssetResolver | None = None,
         generation_task_resolver: GenerationTaskResolver | None = None,
         image_progress: ImageProgressReader | None = None,
@@ -126,6 +132,7 @@ class AssetRuntime:
         self._image_progress = image_progress
         self.context_resolver = context_resolver
         self._generation_submitter = generation_submitter
+        self._generation_trace_describer = generation_trace_describer
         self._generation_asset_resolver = generation_asset_resolver
         self._generation_task_resolver = generation_task_resolver
         self._evidence_storage = evidence_storage
@@ -166,10 +173,24 @@ class AssetRuntime:
         request: GenerationRequest,
         *,
         idempotency_key: str,
+        expected_quote: tuple[str, int, int | None] | None = None,
     ) -> GenerationTask:
         if self._generation_submitter is None:
             raise AssetRuntimeConfigurationError("ASSET_GENERATION_SUBMISSION_UNAVAILABLE")
-        return await self._generation_submitter(context, project_id, request, idempotency_key=idempotency_key)
+        return await self._generation_submitter(
+            context,
+            project_id,
+            request,
+            idempotency_key=idempotency_key,
+            **({"expected_quote": expected_quote} if expected_quote is not None else {}),
+        )
+
+    async def describe_generation_trace(
+        self, context: TrustedWorkspaceContext, request: GenerationRequest, trace: CreativeTrace
+    ) -> CreativeTrace:
+        if self._generation_trace_describer is None:
+            return trace
+        return await self._generation_trace_describer(context, request, trace)
 
     async def resolve_generated_asset(
         self,
@@ -177,20 +198,37 @@ class AssetRuntime:
         project_id: str,
         generated_asset_id: str,
         source_asset_id: str,
+        *,
+        character_artwork_only: bool = False,
     ) -> GeneratedAsset:
         if self._generation_asset_resolver is None or self._generation_task_resolver is None:
             raise AssetRuntimeConfigurationError("ASSET_GENERATION_OUTPUT_UNAVAILABLE")
         asset, _path = await self._generation_asset_resolver(context, project_id, generated_asset_id)
         task = await self._generation_task_resolver(context, project_id, asset.task_id)
-        initial_reference = (
-            task.request.capability == "image_generation"
-            and not task.request.input_asset_ids
-            and task.request.parameters.get("asset_operation") == "reference_image"
-            and task.request.parameters.get("asset_id") == source_asset_id
-            and bool(task.request.parameters.get("source_version_id"))
-            and bool(task.request.parameters.get("source_content_sha256"))
+        source_version_id = task.request.parameters.get("source_version_id")
+        source_digest = task.request.parameters.get("source_content_sha256") or next(
+            (
+                reference.asset_content_sha256
+                for reference in task.request.input_asset_references
+                if reference.asset_id == source_asset_id and reference.asset_version_id == source_version_id
+            ),
+            None,
         )
-        if initial_reference:
+        asset_production = (
+            (
+                task.request.capability in {"character_turnaround", "character_expressions"}
+                or (
+                    task.request.capability == "image_generation"
+                    and task.request.parameters.get("asset_operation") == "reference_image"
+                )
+            )
+            and task.request.parameters.get("asset_id") == source_asset_id
+            and bool(source_version_id)
+            and bool(source_digest)
+        )
+        if character_artwork_only and (not asset_production or task.status is not TaskStatus.SUCCEEDED):
+            raise LookupError("GENERATED_ASSET_NOT_FOUND")
+        if asset_production:
             original = (
                 self.repository.get(AssetScope(context.tenant_id, context.workspace_id), source_asset_id)
                 if self.repository
@@ -198,11 +236,7 @@ class AssetRuntime:
             )
             source_version = (
                 next(
-                    (
-                        item
-                        for item in original.versions
-                        if item.version_id == task.request.parameters.get("source_version_id")
-                    ),
+                    (item for item in original.versions if item.version_id == source_version_id),
                     None,
                 )
                 if original
@@ -212,15 +246,19 @@ class AssetRuntime:
                 original is None
                 or original.owner_project_id != project_id
                 or source_version is None
-                or source_version.content_sha256 != task.request.parameters.get("source_content_sha256")
+                or source_version.content_sha256 != source_digest
                 or asset.media_type != "image"
             ):
                 raise LookupError("GENERATED_ASSET_NOT_FOUND")
         if (
-            source_asset_id not in task.request.input_asset_ids and not initial_reference
+            source_asset_id not in task.request.input_asset_ids and not asset_production
         ) or generated_asset_id not in task.output_asset_ids:
             raise LookupError("GENERATED_ASSET_NOT_FOUND")
-        return replace(asset, metadata={**asset.metadata, "capability": task.request.capability})
+        metadata = {**asset.metadata, "capability": task.request.capability}
+        direction = task.request.parameters.get("direction")
+        if asset_production and isinstance(direction, str) and direction and direction in task.request.prompt:
+            metadata["creatorDirection"] = direction
+        return replace(asset, metadata=metadata)
 
     def store_rights_evidence(
         self, context: TrustedWorkspaceContext, project_id: str, content: bytes
@@ -430,6 +468,7 @@ def create_production_asset_runtime(
     database_url: str | None = None,
     context_resolver: TrustedContextResolver | None = None,
     generation_submitter: GenerationSubmitter | None = None,
+    generation_trace_describer: GenerationTraceDescriber | None = None,
     generation_asset_resolver: GenerationAssetResolver | None = None,
     generation_task_resolver: GenerationTaskResolver | None = None,
     evidence_storage_root: str | None = None,
@@ -471,6 +510,7 @@ def create_production_asset_runtime(
         session_factory=factory,
         context_resolver=context_resolver or TrustedWorkspaceContextResolver(PlatformSessionGateway()),
         generation_submitter=generation_submitter,
+        generation_trace_describer=generation_trace_describer,
         generation_asset_resolver=generation_asset_resolver,
         generation_task_resolver=generation_task_resolver,
         evidence_storage=storage,

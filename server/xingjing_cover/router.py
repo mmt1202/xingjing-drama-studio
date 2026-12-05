@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.responses import Response
 
+from server.xingjing_ai.service import AiConfigurationError
 from server.xingjing_generation_persistence import GenerationBillingError, TaskScopeNotFound, VersionConflict
 from server.xingjing_generation_runtime.runtime import GenerationRuntimeUnavailable
 
@@ -29,10 +30,13 @@ class CoverRoute(APIRoute):
                 return await original(request)
             except CoverFailure as error:
                 code, status = error.code, error.status
+            except AiConfigurationError as error:
+                code, status = error.code, error.status
             except ValidationError:
                 code, status = "COVER_REQUEST_INVALID", 422
             except GenerationRuntimeUnavailable as error:
-                code, status = error.code, 503
+                code = error.code
+                status = 409 if code == "GENERATION_QUOTE_CHANGED" else 503
             except (TaskScopeNotFound, LookupError):
                 code, status = "COVER_CANDIDATE_NOT_FOUND", 404
             except (VersionConflict, IntegrityError):
@@ -70,10 +74,10 @@ def create_cover_router(runtime: CoverRuntime) -> APIRouter:
     router = APIRouter(prefix="/api/v1", tags=["cover-plans"], route_class=CoverRoute)
 
     @router.get("/projects/{project_id}/cover-plans/catalog")
-    async def catalog(request: Request, project_id: str):
+    async def catalog(request: Request, project_id: str, model: str | None = Query(None, max_length=300)):
         context = await runtime.context(request, project_id)
         return {
-            "data": await runtime.catalog(context, project_id),
+            "data": await runtime.catalog(context, project_id, model=model),
             "meta": {"requestId": context.request_id},
         }
 

@@ -9,8 +9,11 @@ import asyncio
 import contextlib
 from collections.abc import AsyncIterable, Callable
 from contextlib import AbstractAsyncContextManager
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+from lib.ai_runtime import authorized_assistant_project, request_options
 
 
 class _ActorClosed(Exception):
@@ -30,6 +33,12 @@ class SessionCommand:
     # 仅在 client.query() 正常返回后置真；与 sent 分开，因为失败 complete()
     # 也会唤醒 sent，但那不代表请求已被 SDK 受理。
     accepted: bool = False
+    ai_options: dict = field(default_factory=lambda: deepcopy(request_options.get()))
+    ai_execution: dict | None = None
+    ai_usage: dict | None = None
+    ai_outcome: str = "succeeded"
+    ai_started: float = 0
+    ai_project_id: str | None = field(default_factory=authorized_assistant_project.get)
 
     def complete(self, error: BaseException | None = None) -> None:
         """唤醒所有等待者（sent + done）并可选携带 error。
@@ -54,6 +63,8 @@ class SessionActor:
         self,
         client_factory: ClientFactory,
         on_message: OnMessage,
+        before_query: Any = None,
+        after_query: Any = None,
     ):
         self._client_factory = client_factory
         self._on_message = on_message
@@ -61,6 +72,8 @@ class SessionActor:
         self._task: asyncio.Task | None = None
         self._started: asyncio.Event = asyncio.Event()
         self._fatal: BaseException | None = None
+        self._before_query = before_query
+        self._after_query = after_query
 
     async def start(self) -> None:
         """启动 actor task；等到 connect 成功或 fail-fast 才返回。"""
@@ -81,9 +94,10 @@ class SessionActor:
 
     async def _run(self) -> None:
         try:
-            async with self._client_factory() as client:
+            async with contextlib.AsyncExitStack() as stack:
+                client = await stack.enter_async_context(self._client_factory())
                 self._started.set()
-                await self._command_loop(client)
+                await self._command_loop(client, stack)
         except BaseException as exc:
             self._fatal = exc
             raise
@@ -91,7 +105,7 @@ class SessionActor:
             # 正常 / 异常退出都 drain 残留命令，避免调用方挂死
             self._drain_pending_commands(self._fatal or _ActorClosed())
 
-    async def _command_loop(self, client: Any) -> None:
+    async def _command_loop(self, client: Any, stack: contextlib.AsyncExitStack) -> None:
         deferred_cmd: SessionCommand | None = None
         while True:
             cmd = deferred_cmd or await self._cmd_queue.get()
@@ -102,7 +116,14 @@ class SessionActor:
                 return  # 触发 __aexit__，同 task disconnect
 
             if cmd.type == "query":
+                token = request_options.set(cmd.ai_options)
+                project_token = authorized_assistant_project.set(cmd.ai_project_id)
                 try:
+                    if self._before_query is not None:
+                        factory = await self._before_query(cmd)
+                        if factory is not None:
+                            await stack.aclose()
+                            client = await stack.enter_async_context(factory())
                     await client.query(cmd.prompt, session_id=cmd.session_id)
                     # prompt 已送入 SDK：释放 HTTP 路径，actor 继续在后台 drain 消息流
                     cmd.accepted = True
@@ -111,6 +132,13 @@ class SessionActor:
                 except BaseException as exc:
                     cmd.complete(exc)
                     raise
+                finally:
+                    try:
+                        if self._after_query is not None:
+                            await self._after_query(cmd)
+                    finally:
+                        authorized_assistant_project.reset(project_token)
+                        request_options.reset(token)
             elif cmd.type == "interrupt":
                 # 当前无 query 进行中；interrupt 无操作，但仍 ACK
                 cmd.complete()
@@ -129,7 +157,13 @@ class SessionActor:
 
                 if msg_task in done:
                     try:
-                        self._on_message(msg_task.result())
+                        message = msg_task.result()
+                        usage = getattr(message, "usage", None)
+                        if isinstance(usage, dict):
+                            query_cmd.ai_usage = usage
+                        if getattr(message, "is_error", False):
+                            query_cmd.ai_outcome = "failed"
+                        self._on_message(message)
                         msg_task = asyncio.create_task(msg_iter.__anext__())
                     except StopAsyncIteration:
                         query_cmd.done.set()
@@ -149,6 +183,7 @@ class SessionActor:
                 if cmd_task in done:
                     next_cmd = cmd_task.result()
                     if next_cmd.type == "interrupt":
+                        query_cmd.ai_outcome = "cancelled"
                         # 无论 client.interrupt() 成败都要唤醒等待者——常规失败时
                         # 把异常挂到 cmd.error 透传给 send_interrupt；CancelledError 等
                         # 控制流异常不拦截，但 finally 仍保证 cmd 被 complete 避免挂死。
@@ -163,6 +198,7 @@ class SessionActor:
                             raise caught
                         cmd_task = asyncio.create_task(self._cmd_queue.get())
                     elif next_cmd.type == "disconnect":
+                        query_cmd.ai_outcome = "cancelled"
                         # drive_query 内部遇到 disconnect：先 interrupt 让消息流收尾，
                         # 然后把 disconnect 命令携带回 _command_loop 处理。
                         # query_cmd.done 在此分支下永远不会有 StopAsyncIteration 触发，

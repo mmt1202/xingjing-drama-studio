@@ -1,6 +1,13 @@
 MESSAGES = {
+    "ai_draft_output_limit": "模型在写完草稿前达到了回复长度上限。可以缩小起草范围，或调低思考强度后重新起草。",
+    "ai_draft_timeout": "等待模型回复超时，起草已结束。可以重新起草。",
+    "asset_joint_speech_use_characters": "这是多人同场发声，请在镜头中分别使用各角色的造型。",
+    "asset_generation_preview_changed": "本次制作输入已有变化，请重新预览提示词和参考图后再提交。",
+    "asset_profile_vision_required": "当前起草模型不能读取图片。请更换支持图片的模型，或移除附件后再起草。",
+    "asset_profile_reference_unavailable": "本次起草的附件无法读取。请移除失效文件或重新添加图片、视频。",
     "asset_profile_input_invalid": "设定内容过长或格式有误，请缩短后再试。",
     "asset_profile_in_progress": "这份设定正在生成，请稍后查看。",
+    "asset_profile_not_recoverable": "这份草稿没有可取回的回复，可以重新起草。",
     "asset_profile_unavailable": "暂时未能生成设定。可以继续编辑或稍后再试。",
     "asset_not_found": "资产「{name}」不存在",
     "asset_already_exists": "同类型下已有同名资产「{name}」",

@@ -470,6 +470,7 @@ export default {
 
   // AgentCopilot
   'new_session': '新会话',
+  'assistant_workspace_failed': '暂时无法读取此会话的工作区，请重新读取后发送。',
   'switch_session': '切换会话',
   'no_session': '无会话',
   'confirm_delete_session': '确定要删除这个会话吗？此操作不可撤销。',

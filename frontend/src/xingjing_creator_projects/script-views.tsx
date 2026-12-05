@@ -1,3 +1,6 @@
+import { ScriptEpisodeStudio } from "./ScriptEpisodeStudio";
+import { AiActionSettings } from "@/xingjing_ai/AiActionSettings";
+import { AiScriptCandidates } from "@/xingjing_ai/AiSettings";
 import { ScriptRecoveryPanel } from "@/xingjing_script_recovery/ScriptRecoveryPanel";
 import { getSessionEpoch } from "@/utils/auth";
 import { ScriptSourceMapper } from "@/xingjing_source_planning/ScriptSourceMapper";
@@ -10,7 +13,7 @@ import { ScriptRecognitionPanel } from "./ScriptRecognitionPanel";
 import {
   AiLimitNotice, NextStep, MutationFeedback, ScriptPageFrame, TextPreview, ValidationSummary,
   characterCount, completeScript, contentOf, currentVersion, scriptButton, scriptField, scriptPanel, scriptPrimary,
-  aiCharacterLimit, useScriptMutation, type ScriptFrameContext, type ScriptPageProps,
+  aiCharacterLimit, generationReceipt, scriptAiTarget, useScriptAiAction, useScriptMutation, type ScriptFrameContext, type ScriptPageProps,
 } from "./script-workflow";
 import type { ScriptComparison, ScriptDocument } from "./types";
 
@@ -44,36 +47,56 @@ function CheckNext({ frame, currentStep }: { frame: ScriptFrameContext; currentS
 }
 
 export function ScriptCheckupPage(props: ScriptPageProps) {
+  if (props.episodesApi) return <ScriptEpisodeStudio {...props} />;
+  return <ScriptCheckupPageLegacy {...props} />;
+}
+function ScriptCheckupPageLegacy(props: ScriptPageProps) {
   const { t } = useScriptTranslation();
   return <ScriptPageFrame {...props} page="script-checkup" blocked={false}>{(frame) => <section className={scriptPanel}><p className="text-sm leading-7 text-slate-400">{t("checkHelp")}</p><ValidationSummary script={frame.script!} /><AnalysisSummary script={frame.script!} /><VersionText script={frame.script!} /><CheckNext frame={frame} /></section>}</ScriptPageFrame>;
 }
 
 export function ScriptLabPage(props: ScriptPageProps) {
+  if (props.episodesApi) return <ScriptEpisodeStudio {...props} />;
+  return <ScriptLabPageLegacy {...props} />;
+}
+function ScriptLabPageLegacy(props: ScriptPageProps) {
   const [blocked, setBlocked] = useState(false);
   return <ScriptPageFrame {...props} page="script-lab" blocked={blocked}>{(frame) => <ScriptLabActions key={frame.script!.id} {...props} frame={frame} onBlocked={setBlocked} />}</ScriptPageFrame>;
 }
-function ScriptLabActions({ api, projectId, frame, onBlocked }: ScriptPageProps & { frame: ScriptFrameContext; onBlocked: (value: boolean) => void }) {
+function ScriptLabActions({ api, projectId, episodeNumber, frame, onBlocked }: ScriptPageProps & { frame: ScriptFrameContext; onBlocked: (value: boolean) => void }) {
   const { t } = useScriptTranslation(), mutation = useScriptMutation(), script = frame.script!;
   const { t: recognition } = useRecognitionTranslation();
   const [recognitionBusy, setRecognitionBusy] = useState(false);
   const tooLarge = characterCount(contentOf(script)) > aiCharacterLimit(script);
   const hasScenes = Boolean(currentVersion(script)?.scenes?.length);
+  const ai = useScriptAiAction(api, frame.context.workspace.id, projectId, "script", scriptAiTarget(script.id, episodeNumber));
+  const [candidates, revealCandidates] = useState(0);
   const writing = Boolean(mutation.pending || mutation.uncertain);
   useEffect(() => {
     onBlocked(writing || recognitionBusy);
     return () => onBlocked(false);
   }, [writing, recognitionBusy, onBlocked]);
-  const analyze = () => void mutation.run(script.id, () => api.scriptAction(projectId, "analyze", {}, script.revision, script.id), value => {
-    if (!completeScript(value) || value.id !== script.id || value.projectId !== projectId) throw new Error(t("invalidResponse"));
-    frame.accept(value);
-  });
+  const analyze = () => {
+    const options = ai.value;
+    void mutation.run(script.id, () => api.scriptAction(projectId, "analyze", {}, script.revision, script.id, options), value => {
+      const receipt = generationReceipt(value, script);
+      if (!receipt) throw new Error(t("invalidResponse"));
+      ai.consume(options);
+      frame.accept(receipt.document);
+      if (receipt.candidate) revealCandidates(count => count + 1);
+    });
+  };
   return <section className={scriptPanel}>
     <ScriptRecognitionPanel key={script.revision} api={api} script={script} frame={frame} page="lab" busy={writing} onBlocked={setRecognitionBusy} />
     {script.lockedVersionNumber ? <p className="mt-4 text-sm text-amber-200">{t("frozenEdit")}</p> : !tooLarge && !isSourceFilePath(contentOf(script)) ? <>
-      <AiReadinessNotice frame={frame} />
-      <button type="button" className={scriptPrimary + " mt-4"} disabled={!frame.canManage || !frame.aiReady || writing || recognitionBusy} onClick={analyze}>{mutation.pending ? t("analyzing") : hasScenes ? t("analyze") : recognition("adaptWithAi")}</button>
+      <AiReadinessNotice action={ai} />
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <button type="button" className={scriptPrimary} disabled={!frame.canManage || !ai.aiReady || writing || recognitionBusy} onClick={analyze}>{mutation.pending ? t("analyzing") : hasScenes ? t("analyze") : recognition("adaptWithAi")}</button>
+        <AiActionSettings {...ai.settings} label={hasScenes ? t("analyze") : recognition("adaptWithAi")} disabled={!frame.canManage || writing || recognitionBusy}/>
+      </div>
     </> : !script.recognition && !api.inspectScriptSource ? <AiLimitNotice script={script} /> : null}
-    <MutationFeedback mutation={mutation} reload={frame.reload} allowRetry={frame.aiReady || mutation.uncertain} />
+    <MutationFeedback mutation={mutation} reload={frame.reload} allowRetry={ai.aiReady || mutation.uncertain} showSaved={!candidates} />
+    <AiScriptCandidates workspaceId={frame.context.workspace.id} projectId={projectId} scriptId={script.id} kind="script" canAdopt={frame.canManage && !writing && !recognitionBusy && !script.lockedVersionNumber} reveal={candidates} onAdopt={frame.reload}/>
     {hasScenes && <><ValidationSummary script={script} /><AnalysisSummary script={script} /></>}
     {!hasScenes && !tooLarge && !script.lockedVersionNumber && <ManualScriptFormat />}
     <VersionText script={script} /><CheckNext frame={frame} currentStep="script-lab" />

@@ -18,9 +18,10 @@ export class GenerationCenterApiError extends Error {
 
 interface Envelope<T> { readonly data: T; readonly meta?: { readonly requestId?: string; readonly total?: number } }
 interface ErrorEnvelope { readonly error?: { readonly code?: string; readonly message?: string; readonly details?: unknown }; readonly meta?: { readonly requestId?: string } }
-export interface GenerationCenterApi { list(scope: string, offset?: number, limit?: number, signal?: AbortSignal, filters?: GenerationTaskFilters): Promise<GenerationTaskPage>; services(scope: string, mediaType: "image" | "video", capabilities: readonly string[], signal?: AbortSignal): Promise<readonly GenerationService[]>; candidates(scope: string, options?: { readonly mediaType?: "image" | "video"; readonly capability?: string; readonly offset?: number; readonly limit?: number; readonly signal?: AbortSignal }): Promise<GenerationCandidatePage>; detail(scope: string, taskId: string, signal?: AbortSignal): Promise<GenerationTaskDetail>; submit(scope: string, payload: GenerationSubmission, idempotencyKey: string): Promise<GenerationTask>; cancel(scope: string, task: GenerationTask, idempotencyKey: string, action?: "cancel" | "stop_waiting"): Promise<GenerationTask>; retry(scope: string, task: GenerationTask, idempotencyKey: string): Promise<GenerationTask>; selectCandidate(scope: string, taskId: string, assetId: string, expectedVersion: number, idempotencyKey: string): Promise<GeneratedCandidateSelection> }
+export interface GenerationCenterApi { list(scope: string, offset?: number, limit?: number, signal?: AbortSignal, filters?: GenerationTaskFilters): Promise<GenerationTaskPage>; services(scope: string, mediaType: "image" | "video", capabilities: readonly string[], signal?: AbortSignal, model?: string): Promise<readonly GenerationService[]>; candidates(scope: string, options?: { readonly mediaType?: "image" | "video"; readonly capability?: string; readonly offset?: number; readonly limit?: number; readonly signal?: AbortSignal }): Promise<GenerationCandidatePage>; detail(scope: string, taskId: string, signal?: AbortSignal): Promise<GenerationTaskDetail>; submit(scope: string, payload: GenerationSubmission, idempotencyKey: string): Promise<GenerationTask>; cancel(scope: string, task: GenerationTask, idempotencyKey: string, action?: "cancel" | "stop_waiting"): Promise<GenerationTask>; retry(scope: string, task: GenerationTask, idempotencyKey: string): Promise<GenerationTask>; selectCandidate(scope: string, taskId: string, assetId: string, expectedVersion: number, idempotencyKey: string): Promise<GeneratedCandidateSelection> }
 
 export interface GenerationCenterApiOptions {
+  readonly workspaceId?: string;
   readonly fetcher?: typeof fetch;
   readonly getAccessToken?: () => string | null | Promise<string | null>;
 }
@@ -29,8 +30,8 @@ function key(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-export function createGenerationCenterApi({ fetcher: providedFetcher, getAccessToken }: GenerationCenterApiOptions = {}): GenerationCenterApi {
-  const fetcher = createAuthenticatedFetcher({ fetcher: providedFetcher });
+export function createGenerationCenterApi({ fetcher: providedFetcher, getAccessToken, workspaceId }: GenerationCenterApiOptions = {}): GenerationCenterApi {
+  const fetcher = createAuthenticatedFetcher({ fetcher: providedFetcher, workspaceId });
   async function request<T>(path: string, init: RequestInit = {}): Promise<{ value: T; requestId: string | null; total: number | undefined }> {
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
@@ -58,8 +59,8 @@ export function createGenerationCenterApi({ fetcher: providedFetcher, getAccessT
       const response = await request<{ tasks: readonly GenerationTask[] }>(`/generation-tasks?${params.toString()}`, { signal });
       return { tasks: response.value.tasks, total: response.total ?? response.value.tasks.length, requestId: response.requestId };
     },
-    async services(projectId, mediaType, capabilities, signal) {
-      const response = await request<{ services: GenerationService[] }>(generationServicesPath(projectId, mediaType, capabilities), { signal });
+    async services(projectId, mediaType, capabilities, signal, model) {
+      const response = await request<{ services: GenerationService[] }>(generationServicesPath(projectId, mediaType, capabilities, model), { signal });
       return response.value.services;
     },
     async candidates(projectId, options = {}) {

@@ -1,3 +1,4 @@
+import { useActionAiOptions } from "@/xingjing_ai/AiActionSettings";
 import { useCallback, useEffect, useRef } from "react";
 import { errMsg, voidCall } from "@/utils/async";
 import { AgentFailureError, API } from "@/api";
@@ -72,15 +73,20 @@ function saveLastSessionId(projectName: string, sessionId: string): void {
  * - 发送消息：服务端先写日志分配身份，响应回传权威条目；
  *   client_key 幂等，重试不产生重复；不渲染本地合成消息
  */
-export function useAssistantSession(projectName: string | null) {
+export function useAssistantSession(projectName: string | null, workspaceId?: string) {
   const store = useAssistantStore;
+  const currentSessionId = useAssistantStore((state) => state.currentSessionId);
+  const draftChoice = useActionAiOptions(workspaceId ?? "", projectName, "assistant", "copilot-draft");
+  const sessionChoice = useActionAiOptions(workspaceId ?? "", projectName, "assistant", currentSessionId ? `copilot-session:${currentSessionId}` : "");
+  const choice = currentSessionId ? sessionChoice : draftChoice;
+  const { value: aiOptions, consume: consumeOptions, key: choiceKey } = choice;
+  const { setValue: setDraftOptions, key: draftChoiceKey } = draftChoice;
   const streamRef = useRef<EventSource | null>(null);
   const streamSessionRef = useRef<string | null>(null);
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const statusRef = useRef<string>("idle");
   const pendingSendVersionRef = useRef(0);
-  // 失败重试复用同一幂等键（同内容签名），成功后清除
-  const failedSendRef = useRef<{ clientKey: string; signature: string } | null>(null);
+  const pendingRequests = useRef(new Map<string, { clientKey: string; signature: string }>());
 
   const syncPendingQuestion = useCallback((question: PendingQuestion | null) => {
     store.getState().setPendingQuestion(question);
@@ -353,7 +359,8 @@ export function useAssistantSession(projectName: string | null) {
   // 发送消息。返回是否受理成功——失败时调用方保留输入内容。
   const sendMessage = useCallback(
     async (content: string, images?: AttachedImage[]): Promise<boolean> => {
-      if ((!content.trim() && (!images || images.length === 0)) || store.getState().sending) {
+      const state = store.getState();
+      if (!projectName || (!content.trim() && !images?.length) || state.sending || state.currentSessionId !== currentSessionId) {
         return false;
       }
 
@@ -370,27 +377,25 @@ export function useAssistantSession(projectName: string | null) {
         media_type: img.mimeType,
       }));
 
-      // 请求侧幂等键：同一内容失败重试复用同键，服务端按键去重不产生重复。
-      // 签名纳入 projectName：面板为长生命周期单例，切换项目不卸载，失败缓存
-      // （clientKey + 签名）跨项目存活；含项目维度后旧项目缓存的 clientKey 自然
-      // 失效，不再被其他项目的同内容重发复用。
-      const signature = JSON.stringify([projectName, sessionId, content.trim(), imagePayload ?? []]);
-      const clientKey =
-        failedSendRef.current?.signature === signature
-          ? failedSendRef.current.clientKey
-          : uid();
+      const signature = JSON.stringify([content.trim(), imagePayload ?? [], aiOptions]);
+      const pending = pendingRequests.current.get(choiceKey);
+      const attempt = pending?.signature === signature ? pending : { clientKey: uid(), signature };
+      pendingRequests.current.set(choiceKey, attempt);
 
       try {
         const result = await API.sendAssistantMessage(
-          projectName!,
+          projectName,
           content,
           sessionId,  // null for new session
           imagePayload,
-          clientKey,
+          attempt.clientKey,
+          workspaceId,
+          workspaceId ? aiOptions : undefined,
         );
 
+        consumeOptions(aiOptions);
+        if (pendingRequests.current.get(choiceKey) === attempt) pendingRequests.current.delete(choiceKey);
         if (pendingSendVersionRef.current !== sendVersion) return false;
-        failedSendRef.current = null;
         // 发送已受理：用户以发送行为接管会话选择权与时间线，作废在途加载链
         // （init 自动选择不再覆盖 currentSessionId，挂起的冷读不再覆写时间线），
         // 并复位其遗留的 loading
@@ -403,7 +408,7 @@ export function useAssistantSession(projectName: string | null) {
         if (!sessionId) {
           const newSession: SessionMeta = {
             id: returnedSessionId,
-            project_name: projectName!,
+            project_name: projectName,
             title: content.trim().slice(0, 30) || "图片消息",
             status: "running",
             created_at: new Date().toISOString(),
@@ -412,7 +417,7 @@ export function useAssistantSession(projectName: string | null) {
           store.getState().setCurrentSessionId(returnedSessionId);
           store.getState().setSessions([newSession, ...store.getState().sessions]);
           store.getState().setIsDraftSession(false);
-          saveLastSessionId(projectName!, returnedSessionId);
+          saveLastSessionId(projectName, returnedSessionId);
           sessionId = returnedSessionId;
         }
 
@@ -425,7 +430,7 @@ export function useAssistantSession(projectName: string | null) {
             // seq 跳档：其他客户端在本地未订阅期间产生了轮次，先冷读补齐缺口，
             // 否则订阅游标越过缺口后中间条目永远不会被拉取
             try {
-              const gap = await API.listAssistantEntries(projectName!, sessionId, lastSeq);
+              const gap = await API.listAssistantEntries(projectName, sessionId, lastSeq);
               if (store.getState().currentSessionId !== sessionId) return false;
               store.getState().setEntries(gap.entries ?? []);
             } catch {
@@ -443,7 +448,6 @@ export function useAssistantSession(projectName: string | null) {
         if (pendingSendVersionRef.current !== sendVersion) return false;
         // 失败：无本地合成消息可回滚，仅记录幂等键供重试复用；
         // 在途加载链未被作废，挂起的冷读继续正常落地
-        failedSendRef.current = { clientKey, signature };
         if (err instanceof AgentFailureError) {
           store.getState().setStartupFailure(err.failure);
         } else {
@@ -453,7 +457,7 @@ export function useAssistantSession(projectName: string | null) {
         return false;
       }
     },
-    [projectName, abortSessionLoad, connectStream, store],
+    [workspaceId, projectName, currentSessionId, choiceKey, aiOptions, consumeOptions, abortSessionLoad, connectStream, store],
   );
 
   const answerQuestion = useCallback(
@@ -494,6 +498,8 @@ export function useAssistantSession(projectName: string | null) {
   const createNewSession = useCallback(() => {
     if (!projectName) return;
 
+    setDraftOptions({});
+    pendingRequests.current.delete(draftChoiceKey);
     abortSessionLoad();
     invalidatePendingSend();
     closeStream();
@@ -505,7 +511,7 @@ export function useAssistantSession(projectName: string | null) {
     // 草稿会话无加载过程，复位被作废加载链遗留的 loading
     store.getState().setMessagesLoading(false);
     statusRef.current = "idle";
-  }, [projectName, abortSessionLoad, clearPendingQuestion, closeStream, invalidatePendingSend, store]);
+  }, [projectName, setDraftOptions, draftChoiceKey, abortSessionLoad, clearPendingQuestion, closeStream, invalidatePendingSend, store]);
 
   // 切换到指定会话
   const switchSession = useCallback(async (sessionId: string) => {
@@ -566,7 +572,7 @@ export function useAssistantSession(projectName: string | null) {
     }
   }, [projectName, abortSessionLoad, clearPendingQuestion, closeStream, invalidatePendingSend, switchSession, store]);
 
-  return { sendMessage, answerQuestion, interrupt, createNewSession, switchSession, deleteSession };
+  return { sendMessage, answerQuestion, interrupt, createNewSession, switchSession, deleteSession, choice };
 }
 
 function getPendingQuestionFromEvent(payload: Record<string, unknown>): PendingQuestion | null {

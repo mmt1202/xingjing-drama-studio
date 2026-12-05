@@ -108,6 +108,7 @@ from server.xingjing_compliance_runtime import (
 from server.xingjing_content_runtime import create_production_content_runtime
 from server.xingjing_cover import create_production_cover_runtime
 from server.xingjing_cover.router import create_cover_router
+from server.xingjing_creative_assistant.router import create_creative_router
 from server.xingjing_editing_http import create_unavailable_editing_router
 from server.xingjing_editing_runtime import EditingRuntimeConfigurationError, create_production_editing_runtime
 from server.xingjing_generation_http import create_generation_router
@@ -746,6 +747,7 @@ else:
 try:
     _asset_runtime = create_production_asset_runtime(
         generation_submitter=_generation_runtime.submit,
+        generation_trace_describer=_generation_runtime.describe_creative_trace,
         generation_asset_resolver=_generation_runtime.generated_artifact_file,
         generation_task_resolver=_generation_runtime.get_task,
         image_progress=lambda ctx, project, ids: _generation_runtime.creator_queue().asset_images(ctx, project, ids),
@@ -777,6 +779,10 @@ else:
             smart_draft_generator=_storyboard_runtime.generate_smart_drafts,
             check_episode_binding=_storyboard_runtime.check_episode_binding,
             asset_names=_storyboard_runtime.asset_names,
+            asset_identities=_storyboard_runtime.continuity_identities,
+            continuity=_storyboard_runtime.continuity,
+            canvases=_storyboard_runtime.canvases,
+            candidate_reviews=_storyboard_runtime.candidate_reviews,
             prompt_repository=_storyboard_runtime.prompt_repository,
             audit_repository=_storyboard_runtime.audit_repository,
             generation_runtime=_generation_runtime,
@@ -959,6 +965,9 @@ app.include_router(_content_runtime.router(), prefix="/api/v1", tags=["剧本内
 app.include_router(create_generation_router(_generation_runtime), prefix="/api/v1", tags=["图片与视频生成"])
 app.include_router(create_recovery_router(_generation_runtime), prefix="/api/v1", tags=["Generation recovery"])
 app.include_router(create_cover_router(_cover_runtime))
+app.include_router(
+    create_creative_router(_generation_runtime, _storyboard_runtime), prefix="/api/v1", tags=["Creative assistant"]
+)
 app.include_router(create_version_router(_versions_runtime))
 app.include_router(create_audio_router(_audio_runtime))
 app.include_router(_compliance_router)
@@ -970,6 +979,54 @@ app.include_router(_commercial_router, prefix="/api/v1", tags=["商单"])
 app.include_router(_editing_router)
 app.include_router(_asset_runtime.router(), prefix="/api/v1", tags=["主体与素材资产"])
 app.include_router(_storyboard_router, prefix="/api/v1", tags=["分镜与故事板"])
+
+from lib import ai_runtime as _ai_runtime
+from server.xingjing_ai import service as _ai_service
+from server.xingjing_ai.router import AiOptionsMiddleware, ai_error_handler, create_ai_router
+from server.xingjing_ai.service import AiConfigurationError, record_execution, resolve_execution
+from server.xingjing_identity_context import TrustedWorkspaceContext as _AiWorkspaceContext
+
+
+async def _ai_media_catalog(context):
+    availability = await _generation_runtime.read_model_availability(context)
+    route_resolver = _generation_runtime._model_route_resolver
+    records = await route_resolver.catalog() if route_resolver else []
+    prices = {(row["providerId"], row["providerModelName"]): row["pricing"] for row in records}
+    return [
+        {
+            "id": f"{model.provider_id}/{model.model_id}",
+            "provider": model.provider_id,
+            "model": model.model_id,
+            "label": model.display_name,
+            "media": media,
+            "thinking": False,
+            "efforts": [],
+            "search": False,
+            "vision": False,
+            "pricing": prices.get(
+                (model.provider_id, model.model_id),
+                {"currency": model.billing_currency, "successfulOutputMinor": model.successful_output_minor},
+            ),
+        }
+        for model in availability.models
+        if model.active
+        for media in model.media_types
+    ]
+
+
+_ai_runtime.configure(resolve_execution, record_execution)
+
+
+async def _ai_workspace_media(workspace_id):
+    return await _ai_media_catalog(
+        _AiWorkspaceContext(workspace_id, workspace_id, "ai-policy", "ai-policy", frozenset(), "SERVICE")
+    )
+
+
+_ai_service.media_catalog_loader = _ai_workspace_media
+app.add_exception_handler(AiConfigurationError, ai_error_handler)
+app.add_middleware(AiOptionsMiddleware)
+app.include_router(create_ai_router(_ai_media_catalog), tags=["AI configuration"])
 
 
 def create_generation_worker() -> GenerationWorker:

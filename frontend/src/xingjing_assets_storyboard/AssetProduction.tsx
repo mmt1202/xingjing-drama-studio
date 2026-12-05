@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { BookOpenText, Box, Check, Image, Palette, Sparkles } from "lucide-react";
+import { AiActionSettings, useActionAiOptions } from "@/xingjing_ai/AiActionSettings";
+import { generationQuote } from "@/xingjing_generation_center/services";
 import { useProductionText } from "./production-i18n";
 import { profileDetails } from "./asset-profile-i18n";
 import { useAssetImageModels } from "./asset-image-models";
 import { artDirectionTitle } from "./ArtDirection";
 import { AssetsStoryboardApiError } from "./api";
+import { activeAssetArtwork } from "./asset-artwork";
+import { currentProductionOrder, imageAdoptedAfter } from "./asset-review";
 import type {
   AssetItem,
   AssetsStoryboardPort,
   LibraryProduction,
   ProjectArtDirection,
+  ProductionRequest,
   ProductionStep,
   WorkspaceProjectScope,
 } from "./contracts";
@@ -24,6 +29,7 @@ export function missingProfile(asset: AssetItem) {
   ).length;
 }
 function hasImage(asset: AssetItem) {
+  if (asset.type === "character") return Boolean(activeAssetArtwork(asset, "image_generation"));
   return Boolean(asset.metadata.generatedAssetId && asset.metadata.generatedMediaType === "image");
 }
 
@@ -33,6 +39,7 @@ export function usePageProduction(
   assets: readonly AssetItem[],
   refresh: number,
   onRefresh: () => void,
+  enabled = true,
 ) {
   const pageKey = JSON.stringify(assets.map((asset) => [asset.id, asset.projectId]));
   const [page, setPage] = useState<{ key: string; data?: Record<string, LibraryProduction>; error?: boolean }>();
@@ -41,7 +48,7 @@ export function usePageProduction(
     refreshPage.current = onRefresh;
   }, [onRefresh]);
   useEffect(() => {
-    if (!api.getLibraryProduction || !scope.projectId || !assets.length) return;
+    if (!enabled || !api.getLibraryProduction || !scope.projectId || !assets.length) return;
     const controller = new AbortController();
     let timer: number;
     let previous: Record<string, LibraryProduction> | undefined;
@@ -78,7 +85,7 @@ export function usePageProduction(
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [api, scope, pageKey, assets, refresh]);
+  }, [api, scope, pageKey, assets, refresh, enabled]);
   return page?.key === pageKey ? page : undefined;
 }
 
@@ -92,14 +99,17 @@ function imageLabel(
   const latest = progress?.[phase];
   const status = latest?.state;
   if (status === "checking") return "checking";
-  if (status === "waiting_stopped") return "stopped";
   if (status && active.has(status)) return status === "queued" ? "pending" : "running";
-  const current = asset.versions.find((v) => v.id === asset.currentVersionId);
-  if (hasImage(asset) && (phase === "reference" || current?.imageCapability === "character_turnaround"))
-    return "adopted";
-  if (status === "succeeded" && (latest?.outputId || latest?.hasOutput))
+  const current = activeAssetArtwork(asset, phase === "reference" ? "image_generation" : "character_turnaround");
+  if (status === "succeeded" && (latest?.outputId || latest?.hasOutput)) {
+    if (latest.outputId && latest.outputId === current?.generatedAssetId) return "adopted";
     return latest.source === asset.currentVersionId ? "ready" : "earlier";
-  if (status) return "failed";
+  }
+  if (status) {
+    if (status !== "succeeded" && imageAdoptedAfter(asset, phase, latest.updatedAt)) return "adopted";
+    return status === "waiting_stopped" ? "stopped" : "failed";
+  }
+  if (current) return "adopted";
   return known ? "notMade" : failed ? "statusError" : "loadingProgress";
 }
 
@@ -117,9 +127,12 @@ export function AssetProductionStatus({
   scope: WorkspaceProjectScope;
 }) {
   const { t } = useProductionText();
+  if (asset.jointSpeech) return <div className="xj-production-badges" aria-label={t("progress")}><span>{t("jointSpeech")}</span></div>;
   const missing = missingProfile(asset);
-  const order = progress?.order;
+  const order = currentProductionOrder(asset, progress);
   const failure =
+    order?.reason === "AI_DRAFT_OUTPUT_LIMIT" || order?.reason === "AI_DRAFT_TIMEOUT" ? "xingjingAi:" + order.reason :
+    order?.reason === "GENERATION_QUOTE_CHANGED" ? "quoteChanged" :
     order?.reason === "REFERENCE_REQUIRED"
       ? "needReference"
       : order?.reason === "GENERATION_INSUFFICIENT_CREDITS"
@@ -184,6 +197,7 @@ export function AssetProductionStatus({
 export function BatchProduction({
   api,
   scope,
+  initialStep = "profile",
   assets,
   style,
   onEditStyle,
@@ -191,6 +205,7 @@ export function BatchProduction({
   onBusy,
   onQueued,
 }: ApiProps & {
+  initialStep?: ProductionStep;
   assets: readonly AssetItem[];
   style?: ProjectArtDirection;
   onEditStyle?: () => void;
@@ -200,7 +215,7 @@ export function BatchProduction({
 }) {
   const { t, i18n } = useProductionText();
   const canGenerate = style?.canGenerate === true;
-  const [chosen, setChosen] = useState<ProductionStep[]>(["profile"]);
+  const [chosen, setChosen] = useState<ProductionStep[]>([initialStep]);
   const [redraw, setRedraw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState({ accepted: 0, skipped: 0 });
@@ -210,29 +225,43 @@ export function BatchProduction({
   const lock = useRef(false);
   const [finished, setFinished] = useState(false);
   const [started, setStarted] = useState(false);
-  const models = useAssetImageModels(api, scope.workspaceId, scope.projectId);
+  const batch = [scope.episodeId, assets.map(asset => asset.id).sort(), "libraryProduction"];
+  const choices = {
+    profile: useActionAiOptions(scope.workspaceId, scope.projectId, "asset_description", JSON.stringify([...batch, "profile"])),
+    reference: useActionAiOptions(scope.workspaceId, scope.projectId, "image", JSON.stringify([...batch, "reference"])),
+    turnaround: useActionAiOptions(scope.workspaceId, scope.projectId, "image", JSON.stringify([...batch, "turnaround"])),
+  };
+  const [submitted, setSubmitted] = useState<Pick<ProductionRequest, "stepAiOptions" | "stepQuotes">>();
+  const submittedOptions = submitted?.stepAiOptions;
+  const models = useAssetImageModels(api, scope.workspaceId, scope.projectId,
+    (submittedOptions?.reference ?? choices.reference.value).model, (submittedOptions?.turnaround ?? choices.turnaround.value).model);
+  const individualAssets = assets.filter((asset) => !asset.jointSpeech);
   const needsReference = (asset: AssetItem) => asset.type !== "voice" && (redraw || !hasImage(asset));
   const needsSheet = (asset: AssetItem) =>
     asset.type === "character" &&
     (chosen.includes("reference") || hasImage(asset)) &&
-    (redraw ||
-      !asset.versions.some((v) => v.id === asset.currentVersionId && v.imageCapability === "character_turnaround"));
+    (redraw || !activeAssetArtwork(asset, "character_turnaround"));
   const counts = {
-    profile: assets.filter((asset) => missingProfile(asset) > 0).length,
-    reference: assets.filter(needsReference).length,
-    turnaround: assets.filter(needsSheet).length,
+    profile: individualAssets.filter((asset) => missingProfile(asset) > 0).length,
+    reference: individualAssets.filter(needsReference).length,
+    turnaround: individualAssets.filter(needsSheet).length,
   };
+  const eligible = individualAssets.filter(
+    asset => (chosen.includes("profile") && missingProfile(asset))
+      || (chosen.includes("reference") && needsReference(asset))
+      || (chosen.includes("turnaround") && needsSheet(asset)),
+  );
   const can = (step: ProductionStep) => {
     if (step === "profile") return counts.profile > 0;
-    return canGenerate && (step === "reference" ? counts.reference > 0 : assets.some((a) => a.type === "character"));
+    return canGenerate && (step === "reference" ? counts.reference > 0 : individualAssets.some((a) => a.type === "character"));
   };
   const offerList = (["reference", "turnaround"] as const)
     .filter((p) => chosen.includes(p) && counts[p] > 0)
-    .map((p) => ({ n: counts[p], capability: p === "reference" ? "image_generation" : "character_turnaround" }));
+    .map((p) => ({ step: p, n: counts[p], capability: p === "reference" ? "image_generation" : "character_turnaround" }));
   const available = offerList.every(({ capability }) => models.supports(capability));
   const amounts = new Map<string, number>();
-  for (const { n, capability } of offerList) {
-    const offer = models.offer(capability);
+  for (const { step, n, capability } of offerList) {
+    const offer = submitted?.stepQuotes?.[step] ?? models.offer(capability);
     if (offer?.currency && offer.estimatedMinor != null)
       amounts.set(offer.currency, (amounts.get(offer.currency) ?? 0) + n * offer.estimatedMinor);
   }
@@ -246,14 +275,15 @@ export function BatchProduction({
     onBusy(true);
     setError(false);
     setConflictStyle(undefined);
+    const stepAiOptions = submittedOptions ?? Object.fromEntries(chosen.filter(step => counts[step] > 0).map(step => [step, choices[step].value]));
+    const stepQuotes = submitted?.stepQuotes ?? Object.fromEntries(offerList.flatMap(({ step, capability }) => {
+      const quote = generationQuote(models.offer(capability));
+      return quote ? [[step, quote]] : [];
+    }));
+    let accepted = plans.current ? receipt.accepted : 0;
     if (!plans.current) {
-      const eligible = assets.filter(
-        (a) =>
-          (chosen.includes("profile") && missingProfile(a)) ||
-          (chosen.includes("reference") && needsReference(a)) ||
-          (chosen.includes("turnaround") && needsSheet(a)),
-      );
       plans.current = [];
+      setSubmitted({ stepAiOptions, stepQuotes });
       setStarted(true);
       for (let i = 0; i < eligible.length; i += 100)
         plans.current.push({ id: crypto.randomUUID(), items: eligible.slice(i, i + 100) });
@@ -265,12 +295,21 @@ export function BatchProduction({
         const res = await api.startLibraryProduction(scope, {
           runId: part.id,
           steps: steps.filter((s) => chosen.includes(s)),
+          stepAiOptions,
+          stepQuotes,
           style: style.style,
           redraw: redraw && chosen.some((s) => s !== "profile"),
           sources: Object.fromEntries(part.items.map((a) => [a.id, a.currentVersionId!])),
         });
         plans.current.shift();
+        accepted += res.accepted;
         setReceipt((r) => ({ accepted: r.accepted + res.accepted, skipped: r.skipped + res.skipped }));
+      }
+      if (accepted > 0) {
+        for (const step of chosen) {
+          const options = stepAiOptions[step];
+          if (options) choices[step].consume(options);
+        }
       }
       setFinished(true);
     } catch (cause) {
@@ -289,6 +328,11 @@ export function BatchProduction({
     <div className="xj-permission-body xj-recipe">
       <h3>{t("recipe")}</h3>
       <p>{t("recipeInfo")}</p>
+      {initialStep === "reference" && eligible.length > 0 && <details className="xj-recipe-selected-assets">
+        <summary>{t("showProductionAssets", { count: eligible.length })}</summary>
+        <ul>{eligible.map(asset => <li key={asset.id}>{asset.name}</li>)}</ul>
+      </details>}
+      {individualAssets.length < assets.length && <p>{t("jointSkipped", { count: assets.length - individualAssets.length })}</p>}
       <dl className="xj-recipe-direction">
         <dt>
           <Palette size={15} />
@@ -302,7 +346,7 @@ export function BatchProduction({
         <dd>{style ? artDirectionTitle(style, t) : t("loadingStyle")}</dd>
       </dl>
       {style && !canGenerate && <p>{t("needImagePermission")}</p>}
-      {canGenerate && assets.some((asset) => asset.type !== "voice") && (
+      {canGenerate && individualAssets.some((asset) => asset.type !== "voice") && (
         <label className="xj-recipe-existing">
           {t("existingImages")}
           <select
@@ -319,22 +363,29 @@ export function BatchProduction({
         {steps.map((step) => {
           const Icon = icons[step];
           return (
-            <label key={step} className="xj-recipe-step">
-              <input
-                type="checkbox"
-                checked={chosen.includes(step)}
-                disabled={!can(step) && !chosen.includes(step)}
-                onChange={(e) =>
-                  setChosen((previous) => (e.target.checked ? [...previous, step] : previous.filter((s) => s !== step)))
-                }
-              />
-              <Icon size={18} />
-              <span>
-                <strong>{t(step)}</strong>
-                <small>{t(step + "Hint")}</small>
-              </span>
-              <small>{t("applies", { count: counts[step] })}</small>
-            </label>
+            <div key={step} className="grid gap-1">
+              <label className="xj-recipe-step">
+                <input
+                  type="checkbox"
+                  checked={chosen.includes(step)}
+                  disabled={!can(step) && !chosen.includes(step)}
+                  onChange={(e) =>
+                    setChosen((previous) => (e.target.checked ? [...previous, step] : previous.filter((s) => s !== step)))
+                  }
+                />
+                <Icon size={18} />
+                <span>
+                  <strong>{t(step)}</strong>
+                  <small>{t(step + "Hint")}</small>
+                </span>
+                <small>{t("applies", { count: counts[step] })}</small>
+              </label>
+              {chosen.includes(step) && <div className="justify-self-end"><AiActionSettings scopeKey={choices[step].key}
+                workspaceId={scope.workspaceId} projectId={scope.projectId} kind={step === "profile" ? "asset_description" : "image"}
+                label={(assets.length === 1 ? assets[0].name : t("countSelected", { count: assets.length })) + " · " + t(step)}
+                value={submittedOptions?.[step] ?? choices[step].value} onChange={choices[step].setValue}
+                disabled={busy || started || !can(step)}/></div>}
+            </div>
           );
         })}
       </fieldset>

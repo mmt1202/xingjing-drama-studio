@@ -21,14 +21,24 @@ export function ProjectMenu() {
   const demoMode = useDemoWorkbench();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus();
+    };
     document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [open]);
 
   const fallbackLabel = currentProjectName
@@ -48,15 +58,10 @@ export function ProjectMenu() {
     <div ref={ref} className="relative min-w-0">
       <button
         type="button"
+        ref={trigger}
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex min-w-0 items-center gap-2 rounded-md py-[3px] pl-1 pr-2 transition-colors focus-ring"
-        style={{ background: open ? "oklch(0.26 0.012 265 / 0.5)" : "transparent" }}
-        onMouseEnter={(e) => {
-          if (!open) e.currentTarget.style.background = "oklch(0.26 0.012 265 / 0.5)";
-        }}
-        onMouseLeave={(e) => {
-          if (!open) e.currentTarget.style.background = "transparent";
-        }}
+        className="xj-dropdown-trigger flex min-w-0 items-center gap-2 border py-[3px] pl-1 pr-2 transition-colors"
       >
         <div
           className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[11.5px] font-bold display-serif"
@@ -97,18 +102,7 @@ export function ProjectMenu() {
       </button>
 
       {open && (
-        <div
-          className="absolute left-0 z-50 min-w-[280px] rounded-[10px] p-1.5"
-          style={{
-            top: "calc(100% + 6px)",
-            background: "oklch(0.20 0.011 265 / 0.98)",
-            backdropFilter: "blur(20px) saturate(1.2)",
-            WebkitBackdropFilter: "blur(20px) saturate(1.2)",
-            border: "1px solid var(--color-hairline-strong)",
-            boxShadow:
-              "0 14px 40px -10px oklch(0 0 0 / 0.6), 0 0 0 1px oklch(1 0 0 / 0.04)",
-          }}
-        >
+        <div className="xj-dropdown-panel absolute left-0 top-[calc(100%+6px)] z-50 min-w-[280px] p-1.5">
           <div
             className="num px-2.5 pb-1 pt-1.5 text-[9.5px] font-bold uppercase"
             style={{ color: "var(--color-text-4)", letterSpacing: "1.2px" }}
@@ -167,12 +161,7 @@ export function ProjectMenu() {
               setOpen(false);
               setLocation("~/app/projects");
             }}
-            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] transition-colors focus-ring"
-            style={{ color: "var(--color-text-3)" }}
-            onMouseEnter={(e) =>
-              (e.currentTarget.style.background = "oklch(0.26 0.012 265 / 0.55)")
-            }
-            onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+            className="xj-dropdown-option flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors"
           >
             <Plus
               className="h-3.5 w-3.5 shrink-0"
@@ -192,13 +181,7 @@ export function ProjectMenu() {
                   : `~/app/projects/${encodeURIComponent(currentProjectName)}/settings`,
               );
             }}
-            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] transition-colors focus-ring disabled:opacity-50"
-            style={{ color: "var(--color-text-3)" }}
-            onMouseEnter={(e) => {
-              if (!currentProjectName) return;
-              e.currentTarget.style.background = "oklch(0.26 0.012 265 / 0.55)";
-            }}
-            onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+            className="xj-dropdown-option flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors disabled:opacity-50"
           >
             <SlidersHorizontal
               className="h-3.5 w-3.5 shrink-0"

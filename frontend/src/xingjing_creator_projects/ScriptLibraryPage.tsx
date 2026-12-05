@@ -1,13 +1,16 @@
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { BookOpen, FilePlus2, Files, ListVideo } from "lucide-react";
 import { ImportCatalog } from "./ScriptImportDocuments";
 import { ScriptDocumentReader } from "./ScriptDocumentReader";
 import { ScriptOriginalReader } from "./ScriptOriginalReader";
 import { ReadStatus, ReaderLayout } from "./ScriptReaderLayout";
-import type { Episode, EpisodesApi, EpisodesSnapshot } from "./episodes-api";
+import type { Episode, EpisodeSource, EpisodesApi, EpisodesSnapshot } from "./episodes-api";
 import { useImportTranslation } from "./import-i18n";
 import { scriptReadingParams } from "./production-navigation";
 import { useLibraryTranslation } from "./script-library-i18n";
+import { useStudioText } from "./script-studio-i18n";
+import { useOptionalProjectFlow } from "./ProjectFlowShell";
+import { EpisodeWorkingScriptAction } from "./EpisodeWorkingScriptPanel";
 import { positiveNumber, useLibraryRead, type LibraryChange } from "./script-library-read";
 import { scriptButton, scriptPrimary } from "./script-workflow";
 import { CreatorPage } from "./shared";
@@ -24,11 +27,14 @@ const newLocation = { q: null, listPage: null, part: null, chapter: null, v: nul
 export function ScriptLibraryPage(props: Props) {
   const { t } = useImportTranslation();
   return <CreatorPage api={props.api} permission="script.view" title={t("title")} className="xj-script-library">{context =>
-    <LibraryWorkspace key={props.projectId} {...props} canManage={props.manage ?? context.permissions.includes("script.manage")} />}</CreatorPage>;
+    <LibraryWorkspace key={props.projectId} {...props} workspaceId={context.workspace.id} canManage={props.manage ?? context.permissions.includes("script.manage")} />}</CreatorPage>;
 }
 
-function LibraryWorkspace({ api, episodesApi, projectId, query, change, navigate, canManage }: Props & { canManage: boolean }) {
+function LibraryWorkspace({ api, episodesApi, projectId, query, change, navigate, canManage, workspaceId }: Props & { canManage: boolean; workspaceId: string }) {
   const { t } = useLibraryTranslation();
+  const { t: studio } = useStudioText();
+  const flow = useOptionalProjectFlow();
+  const [opening, setOpening] = useState(false);
   const read = useCallback(async (signal: AbortSignal) => {
     const result = await episodesApi.list(projectId, 0, signal);
     const items = [...result.items];
@@ -85,7 +91,20 @@ function LibraryWorkspace({ api, episodesApi, projectId, query, change, navigate
     navigate(step + "?" + params.toString(), number ?? null);
   };
   const active = showOriginal ? "original" : view === "all" || detached ? "all" : "episodes";
-  const reader = docId && <ScriptDocumentReader api={api} projectId={projectId} id={docId} canManage={canManage}
+  const plannedSource = sources.find(item => item.path === episode?.sourceRange?.source_file);
+  const preparation = episode && data && <div className="xj-reader-notice">
+    <small>{t("episode", { number: episode.episode })}</small><h2>{episode.title || t("untitled")}</h2>
+    <strong>{episode.workingScript ? studio("rangeChanged") : t("noScript")}</strong>
+    {plannedSource && episode.sourceRange && data.permissions?.canReadSources && <EpisodeSourceExcerpt api={episodesApi} projectId={projectId} source={plannedSource} range={episode.sourceRange}/>}
+    {plannedSource && episode.sourceRange && data.permissions?.canCreateWorkingScript && canManage && !episode.locked && !episode.production?.scriptVersionId ?
+      <EpisodeWorkingScriptAction key={episode.episode} api={episodesApi} projectId={projectId} revision={data.revision}
+        episode={episode} sources={sources} disabled={false} canCreate onBusy={setOpening} primaryClass={scriptPrimary}
+        onAccepted={snapshot => { const id = snapshot.items.find(item => item.episode === episode.episode)?.workingScript?.scriptId; flow?.refresh(); if (id) open("source", id, episode.episode); else result.retry(); }}/> :
+      <><button type="button" className={scriptButton} disabled={opening} onClick={() => navigate("episodes", episode.episode)}>{studio(plannedSource ? "verifyRange" : "selectSource")}</button>
+        {data.permissions?.canCreateWorkingScript === false && <p>{studio("readonly")}</p>}</>}
+    {linkedSource && <button type="button" className={scriptButton} onClick={toOriginal}>{t("goToSource")}</button>}
+  </div>;
+  const reader = docId && <ScriptDocumentReader api={api} workspaceId={workspaceId} projectId={projectId} id={docId} canManage={canManage}
     episode={detached ? undefined : episode?.episode} episodeTitle={detached ? undefined : episode?.title} query={query} change={change} open={open} onImport={toImport}
     onOriginal={(detached ? importedSource : linkedSource) ? toOriginal : undefined}/>;
   return <div className="xj-library">
@@ -107,14 +126,21 @@ function LibraryWorkspace({ api, episodesApi, projectId, query, change, navigate
           {specificBook && sources.length > 0 && <button type="button" className={scriptButton} onClick={toOriginal}>{t("originals")}</button>}</div>) :
       detached ? <section className="xj-reader-paper">{reader}</section> :
       <ReaderLayout kind="episodes" items={directoryItems(data, t)} selected={episode?.episode} query={query} change={change} select={selectEpisode}>
-        {episode ? reader || <div className="xj-reader-notice"><small>{t("episode", { number: episode.episode })}</small><h2>{episode.title || t("untitled")}</h2><strong>{t("noScript")}</strong><p>{t("createHelp")}</p>
-          <button type="button" className={scriptButton} onClick={() => navigate("episodes", episode.episode)}>{t("openProduction")}</button>
-          {linkedSource && <button type="button" className={scriptButton} onClick={toOriginal}>{t("goToSource")}</button>}</div> :
+        {episode ? <>{(!reader || episode.workingScript?.rangeMatches === false) && preparation}{reader}</> :
           <div className="xj-reader-notice"><h2>{t(episodeNo ? "missing" : "noEpisodes")}</h2>
             {sources.length ? <button type="button" className={scriptButton} onClick={toOriginal}>{t("originals")}</button> : <p>{t("empty")}</p>}
             {canManage && <button type="button" className={scriptPrimary} onClick={sources.length ? () => navigate("episode-split-editor", null) : toImport}>{t(sources.length ? "plan" : "import")}</button>}</div>}
       </ReaderLayout>}
   </div>;
+}
+
+function EpisodeSourceExcerpt({ api, projectId, source, range }: { api: EpisodesApi; projectId: string; source: EpisodeSource; range: NonNullable<Episode["sourceRange"]> }) {
+  const { t } = useStudioText();
+  const read = useCallback((signal: AbortSignal) => api.sourceExcerpt(projectId, source, range.start, Math.min(range.end, range.start + 600), signal), [api, projectId, source, range.start, range.end]);
+  const result = useLibraryRead(read);
+  return <section><h3 className="mb-1 text-sm font-medium">{t("sourceExcerpt")} · {source.label}</h3>
+    {result.failed ? <button type="button" className={scriptButton} onClick={result.retry}>{t("reload")}</button>
+      : <p className="line-clamp-4 whitespace-pre-line text-sm leading-6 text-slate-400">{result.data?.text}</p>}</section>;
 }
 
 function directoryItems(data: EpisodesSnapshot, t: ReturnType<typeof useLibraryTranslation>["t"]) {
